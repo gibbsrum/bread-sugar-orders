@@ -1,0 +1,4 @@
+# Tkinter is included by the official Python Windows installer.
+keyring==25.7.0
+certifi==2026.10.23
+PySide6==6.12.0

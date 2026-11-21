@@ -1,0 +1,1612 @@
+"""保留旧5.4版交互的本地预览；Cloudflare接入前默认禁止正式运行。"""
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import sqlite3, datetime, os, csv, re, webbrowser, tempfile, platform, subprocess, html
+from pathlib import Path
+from decimal import Decimal
+from .core import DatabaseManager, cents
+from .time_display import BEIJING, beijing_time, display_time
+from .import_xlsx import normalize
+from .sync import SyncGate
+from .scan_tools import ScanTools
+from .receipt_tools import ReceiptTools
+from .preferences import Preferences
+from .speech import Speech
+from .business_ui import BusinessUI
+from .backup_ui import BackupUI
+from .backup_service import BackupService
+from .import_xlsx import parse_paste
+
+class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
+    def __init__(self, db_path, local_demo=False, connection=None):
+        super().__init__()
+        self.sync_gate = SyncGate()
+        self.local_demo = local_demo
+        self.db = DatabaseManager(db_path)
+        self.preferences = Preferences(Path(db_path).parent / 'preferences.json')
+        self.speech = Speech()
+        self.backup_service = BackupService(self.db, Path(db_path).parent/'backup-state.json')
+        self._backup_job = None
+        self.discount = None
+        self.pending_second = None
+        self.last_entry_pair = None
+        self.undo_stack = []
+        from .sync_ui import SyncUI
+        self.sync_ui = SyncUI(self, connection)
+        self._disabled_widgets = {}
+        self.title("店铺一 · 订单管理 v1.6.2")
+        if platform.system() == "Windows":
+            self.iconbitmap(default=str(Path(__file__).with_name("windows") / "bread.ico"))
+        self.geometry("1240x840")
+        self.minsize(1060, 740)
+        
+        sys_plat = platform.system()
+        self.font_family = "Microsoft YaHei" if sys_plat == "Windows" else "Helvetica"
+        
+        self.custom_font = (self.font_family, 11)
+        self.title_font = (self.font_family, 16, "bold")
+        
+        self.option_add("*Font", self.custom_font)
+        self.option_add("*TCombobox*Listbox*Font", self.custom_font)
+        
+        self.setup_styles()
+        self.build_global_header()
+        
+        self.voice_enabled_var = tk.BooleanVar(value=self.preferences.value['voice_enabled'])
+        self.tts_process = None # 用于死死锁住当前正在播放的底层语音进程
+        
+        self.build_ui()
+        
+        self.current_product = None
+        self.current_buyer = None
+        self.configure_actions()
+        self.poll_db_timestamp()
+        self.protocol("WM_DELETE_WINDOW", self.request_close)
+        if not self.local_demo:
+            self.set_editing(False)
+        self.after(100, self.startup_gate)
+        if not self.local_demo:
+            self.after(500, self.backup_tick)
+
+
+
+    def speak_text(self, text):
+        if not self.voice_enabled_var.get():
+            return
+        try:
+            self.speech.say(text, self.preferences.value['rate'], self.preferences.value['volume'])
+        except Exception:
+            if hasattr(self, 'lbl_sys_msg'):
+                self.lbl_sys_msg.config(text='语音不可用，请检查系统语音；文字提示继续保留')
+
+    
+    def build_global_header(self):
+        """构建全局置顶的时间戳状态横幅"""
+        self.header_frame = tk.Frame(self, bg="#EDF3EF") # 使用非常柔和的浅蓝色作为醒目背景
+        self.header_frame.pack(fill=tk.X, side=tk.TOP)
+        
+        self.lbl_sync_time = tk.Label(
+            self.header_frame,
+            text="☁️ 数据云端同步时间检测中...",
+            bg="#EDF3EF",
+            fg="#405E57",
+            font=(self.font_family, 12, "bold")
+        )
+        ttk.Button(self.header_frame, text="同步数据", command=lambda: self.sync_alert("手动")).pack(side=tk.RIGHT, padx=10)
+        ttk.Button(self.header_frame, text="本地备份", command=self.backup_panel).pack(side=tk.RIGHT, padx=5)
+        self.lbl_sync_time.pack(fill=tk.X, pady=6) # pady=6 增加上下留白，使其更加舒展显眼
+
+    def poll_db_timestamp(self):
+        state = self.db.sync_status()
+        pending = state['local_revision'] - state['uploaded_revision']
+        if self.local_demo:
+            label, color, background = "本地模拟测试 · 不连接云端", "#B42318", "#FEE4E2"
+        elif self.sync_ui.busy:
+            label, color, background = "正在同步 · 请等待", "#405E57", "#EDF3EF"
+        elif not self.sync_gate.ready:
+            label, color, background = "同步异常 · " + self.sync_gate.error, "#B42318", "#FEE4E2"
+        elif pending:
+            label, color, background = "本地有待上传修改", "#9A6700", "#FFF4CC"
+        else:
+            label, color, background = "数据已同步", "#067647", "#ECFDF3"
+        backup=self.backup_service.state
+        if backup['error']:color,background='#B42318','#FEE4E2'
+        backup_text='本地备份异常，请点本地备份核查' if backup['error'] else ('本地备份中' if self.backup_service.busy else '本地备份：'+display_time(backup['last_success'], '尚未备份'))
+        self.lbl_sync_time.config(text=f"{label}\n待上传变更 {pending} | 下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}\n{backup_text}",
+                                  fg=color, bg=background, wraplength=max(self.winfo_width()-320, 500))
+        self.after(1000, self.poll_db_timestamp)
+
+    def setup_styles(self):
+        style = ttk.Style(self)
+        if 'clam' in style.theme_names():
+            style.theme_use('clam')
+            
+        BG_COLOR = "#F4F5F4"
+        FG_COLOR = "#333333"
+        ACCENT = "#405E57"
+        
+        self.configure(bg=BG_COLOR)
+        
+        style.configure("TNotebook", background=BG_COLOR, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=[24, 12], font=self.custom_font,
+                        background="#E7EBE8", foreground=FG_COLOR, borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", "#FFFFFF")], foreground=[("selected", ACCENT)])
+        
+        style.configure("TFrame", background=BG_COLOR)
+        style.configure("Card.TFrame", background="#FFFFFF", relief="flat")
+        style.configure("TLabel", background=BG_COLOR, foreground=FG_COLOR, font=self.custom_font)
+        style.configure("Title.TLabel", font=self.title_font, foreground="#111111", background="#FFFFFF")
+        style.configure("Alert.TLabel", font=self.custom_font, foreground="#D9001B", background="#FFFFFF")
+        
+        style.configure('TButton', background='#EDF1EE', foreground='#344B43', padding=(12, 7), borderwidth=0, relief='flat')
+        style.map('TButton', background=[('active', '#DDE7E0')])
+        style.configure('TCheckbutton', background='#FFFFFF', foreground='#344B43', padding=4)
+        style.configure('TNotebook', relief='flat')
+        style.configure("TEntry", font=self.custom_font)
+        style.configure("TCombobox", font=self.custom_font)
+        
+        style.configure("Primary.TButton", font=self.custom_font, background=ACCENT, foreground="white", padding=8, borderwidth=0)
+        style.map("Primary.TButton", background=[("active", "#304A43")])
+        style.configure("Secondary.TButton", font=self.custom_font, background="#E7EBE8", foreground=FG_COLOR, padding=8, borderwidth=0)
+        
+        style.configure("Treeview", font=self.custom_font, rowheight=30, borderwidth=0)
+        style.configure("Treeview.Heading", font=(self.font_family, 11, "bold"), background="#E7EBE8", foreground=FG_COLOR, borderwidth=0)
+        style.map("Treeview", background=[("selected", "#EDF3EF")], foreground=[("selected", ACCENT)])
+
+    def build_ui(self):
+        """构建主窗口的三大 Tab"""
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.tab_scan = ttk.Frame(self.notebook, style="Card.TFrame")
+        self.build_scan_tab(self.tab_scan)
+        self.notebook.add(self.tab_scan, text="扫码录入")
+        
+        self.tab_checkout = ttk.Frame(self.notebook, style="Card.TFrame")
+        self.build_checkout_tab(self.tab_checkout)
+        self.notebook.add(self.tab_checkout, text="结算与发货")
+        
+        self.tab_data = ttk.Frame(self.notebook, style="Card.TFrame")
+        self.build_data_tab(self.tab_data)
+        self.notebook.add(self.tab_data, text="基础数据")
+        
+        self.tab_stats = ttk.Frame(self.notebook, style="Card.TFrame")
+        self.build_stats_tab(self.tab_stats)
+        self.notebook.add(self.tab_stats, text="统计看板")
+        
+        self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
+
+    def build_scan_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(5, weight=1)
+        
+        ttk.Label(parent, text="扫码工作台", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        
+        input_frame = ttk.Frame(parent, style="Card.TFrame")
+        input_frame.grid(row=1, column=0, padx=20, pady=5, sticky="ew")
+        ttk.Label(input_frame, text="先扫描商品编号，再扫描客户编号 · 更换商品请先取消待配对", background="#FFFFFF").pack(anchor="w")
+        self.scan_entry = ttk.Entry(input_frame, font=(self.font_family, 24), width=40)
+        self.scan_entry.pack(fill=tk.X, pady=(5, 0))
+        self.scan_entry.bind("<Return>", self.process_scan_input)
+        self.scan_entry.focus()
+        
+        self.status_frame = ttk.Frame(parent, style="Card.TFrame")
+        self.status_frame.grid(row=2, column=0, padx=20, pady=5, sticky="ew")
+        
+        self.lbl_ctx_product = ttk.Label(self.status_frame, text="当前锁定商品：[无]", font=(self.font_family, 14), background="#FFFFFF", foreground="#405E57")
+        self.lbl_ctx_product.pack(anchor="w", padx=4, pady=(2, 4))
+        
+        self.keep_prod_var = tk.BooleanVar(value=False)
+        self.chk_keep_prod = ttk.Checkbutton(self.status_frame, text="连续录入", variable=self.keep_prod_var, command=self.mode_changed)
+        self.chk_keep_prod.pack(side=tk.LEFT, padx=4)
+        
+        self.chk_voice = ttk.Checkbutton(self.status_frame, text="语音播报", variable=self.voice_enabled_var, command=self.voice_changed)
+        self.chk_voice.pack(side=tk.LEFT, padx=5)
+        
+        self.lbl_sys_msg = ttk.Label(self.status_frame, text="", style="Alert.TLabel")
+        self.lbl_sys_msg.pack(side=tk.RIGHT, padx=10)
+        tools = ttk.Frame(parent, style='Card.TFrame')
+        tools.grid(row=3, column=0, padx=20, pady=8, sticky='ew')
+        self.mode_var = tk.StringVar(value='配对录入 · 先商品后客户')
+        self.mode_label = ttk.Label(tools, textvariable=self.mode_var, font=(self.font_family, 12, 'bold'), foreground='#405E57', background='#EDF3EF', padding=6)
+        self.mode_label.pack(anchor='w')
+        actions = ttk.Frame(tools, style='Card.TFrame'); actions.pack(fill=tk.X, pady=5)
+        ttk.Button(actions, text='快速折扣', command=self.discount_dialog).pack(side=tk.LEFT, padx=(0,6))
+        ttk.Button(actions, text='确认再录一件', command=self.confirm_second).pack(side=tk.LEFT, padx=6)
+        ttk.Button(actions, text='撤销最近录入', command=self.undo_recent).pack(side=tk.LEFT, padx=6)
+        ttk.Button(actions, text='取消待配对', command=self.cancel_pair).pack(side=tk.LEFT, padx=6)
+        ttk.Button(actions, text='快捷键与语音', command=self.action_settings).pack(side=tk.RIGHT)
+        self.discount_var = tk.StringVar(value='标准价格')
+        ttk.Label(tools, textvariable=self.discount_var, foreground='#9A6700', background='white').pack(anchor='w')
+        self.shortcuts_var = tk.StringVar()
+        ttk.Label(tools, textvariable=self.shortcuts_var, background='white', foreground='#65716C', wraplength=1100).pack(anchor='w', pady=5)
+
+        manual_frame = ttk.Frame(parent, style="Card.TFrame")
+        manual_frame.grid(row=4, column=0, padx=20, pady=5, sticky="ew")
+        ttk.Label(manual_frame, text="手动补录 · 支持名称与编号搜索", background="#FFFFFF", font=("Helvetica", 10, "bold")).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0,5))
+        
+        ttk.Label(manual_frame, text="搜索商品:", background="#FFFFFF").grid(row=1, column=0, sticky="w")
+        self.manual_prod_entry = ttk.Combobox(manual_frame, width=30, font=self.custom_font)
+        self.manual_prod_entry.grid(row=1, column=1, padx=5)
+        self.manual_prod_entry.bind("<KeyRelease>", self.fuzzy_search_product)
+        
+        ttk.Label(manual_frame, text="搜索买家:", background="#FFFFFF").grid(row=1, column=2, sticky="w", padx=(15,0))
+        self.manual_buyer_entry = ttk.Combobox(manual_frame, width=25, font=self.custom_font)
+        self.manual_buyer_entry.grid(row=1, column=3, padx=5)
+        self.manual_buyer_entry.bind("<KeyRelease>", self.fuzzy_search_buyer)
+        
+        ttk.Button(manual_frame, text="确认手动录入", style="Primary.TButton", command=self.submit_manual_entry).grid(row=1, column=4, padx=15)
+        
+        log_frame = ttk.Frame(parent, style="Card.TFrame")
+        log_frame.grid(row=5, column=0, padx=20, pady=10, sticky="nsew")
+        ttk.Label(log_frame, text="最近录入流水", background="#FFFFFF", font=("Helvetica", 12, "bold")).pack(anchor="w", pady=(0, 10))
+        
+        self.log_text = tk.Text(log_frame, font=self.custom_font, bg="#FAFAFA", relief="flat", highlightthickness=1, highlightcolor="#E7EBE8", height=10)
+        self.log_text.pack(fill=tk.BOTH, expand=True)
+        self.log_text.config(state=tk.DISABLED) # 默认设为只读模式
+        
+        large_font = (self.font_family, 15, "bold") # 放大字号用于突出最新一条
+        self.log_text.tag_configure("highlight", font=large_font)
+        self.log_text.tag_configure("color_red", foreground="#D9001B")   # 首次录入新买家：红色
+        self.log_text.tag_configure("color_blue", foreground="#405E57")  # 老买家：蓝色
+        self.log_text.tag_configure("color_green", foreground="#008A00") # 商品及成功订单：绿色
+        self.log_text.tag_configure("color_black", foreground="#333333") # 默认黑色兜底
+
+    def update_combobox_autocomplete(self, widget, res):
+        """【终极修复】：弃用 Windows 原生下拉框，构建无焦点抢夺的独立悬浮列表"""
+        widget['values'] = [f"{r[0]} | {r[1]}" for r in res]
+        
+        widget.tk.call('ttk::combobox::Unpost', widget._w)
+        
+        if not res:
+            if hasattr(widget, 'custom_popdown') and widget.custom_popdown:
+                widget.custom_popdown.destroy()
+                widget.custom_popdown = None
+            return
+
+        if not hasattr(widget, 'custom_popdown') or not widget.custom_popdown or not widget.custom_popdown.winfo_exists():
+            popdown = tk.Toplevel(widget)
+            popdown.wm_overrideredirect(True) # 隐藏外边框
+            popdown.wm_attributes("-topmost", True) # 强制悬浮在最顶层
+            widget.custom_popdown = popdown
+            
+            lb = tk.Listbox(popdown, font=self.custom_font, selectbackground="#405E57", selectforeground="white", relief="solid", borderwidth=1)
+            lb.pack(fill=tk.BOTH, expand=True)
+            widget.custom_listbox = lb
+            
+            def on_select(event=None):
+                """当用鼠标点击或按下回车选中某一项时"""
+                if not lb.curselection(): return
+                selected = lb.get(lb.curselection())
+                
+                widget.delete(0, tk.END)
+                widget.insert(0, selected)
+                
+                popdown.destroy()
+                widget.custom_popdown = None
+                
+                widget.event_generate("<<ComboboxSelected>>")
+                
+                widget.icursor(tk.END)
+
+            lb.bind("<ButtonRelease-1>", on_select)
+            
+            def on_key_press(event):
+                if not hasattr(widget, 'custom_popdown') or not widget.custom_popdown or not widget.custom_popdown.winfo_exists():
+                    return
+                
+                current = lb.curselection()
+                if event.keysym == 'Down':
+                    next_idx = 0 if not current else min(current[0] + 1, lb.size() - 1)
+                    lb.selection_clear(0, tk.END)
+                    lb.selection_set(next_idx)
+                    lb.see(next_idx)
+                    return 'break' # 阻止按键输入到框内
+                elif event.keysym == 'Up':
+                    next_idx = lb.size() - 1 if not current else max(current[0] - 1, 0)
+                    lb.selection_clear(0, tk.END)
+                    lb.selection_set(next_idx)
+                    lb.see(next_idx)
+                    return 'break'
+                elif event.keysym == 'Return':
+                    if current:
+                        on_select()
+                        return 'break'
+                        
+            widget.bind("<Down>", on_key_press)
+            widget.bind("<Up>", on_key_press)
+            widget.bind("<Return>", on_key_press, add="+")
+            
+            def on_focus_out(e):
+                def check_focus():
+                    try:
+                        focus = widget.focus_get()
+                        if focus != widget and focus != lb:
+                            if widget.custom_popdown:
+                                widget.custom_popdown.destroy()
+                                widget.custom_popdown = None
+                    except: pass
+                widget.after(100, check_focus)
+                
+            widget.bind("<FocusOut>", on_focus_out)
+
+        lb = widget.custom_listbox
+        lb.delete(0, tk.END)
+        for item in widget['values']:
+            lb.insert(tk.END, item)
+            
+        widget.update_idletasks() # 获取输入框坐标
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height()
+        width = widget.winfo_width()
+        
+        display_lines = min(len(res), 10)
+        lb.config(height=display_lines)
+        
+        widget.custom_popdown.update_idletasks()
+        req_height = widget.custom_popdown.winfo_reqheight()
+        
+        widget.custom_popdown.geometry(f"{width}x{req_height}+{x}+{y}")
+
+    def fuzzy_search_product(self, event):
+        if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
+        term = self.manual_prod_entry.get().strip()
+        if not term:
+            self.manual_prod_entry['values'] = []
+            self.manual_prod_entry.tk.call('ttk::combobox::Unpost', self.manual_prod_entry._w)
+            return
+            
+        with self.db.get_conn() as conn:
+            query = """
+                SELECT prod_id, prod_name FROM products 
+                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
+                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC, CAST(prod_id AS INTEGER) ASC, prod_id ASC LIMIT 15
+            """
+            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
+            
+        self.update_combobox_autocomplete(self.manual_prod_entry, res)
+
+    def fuzzy_search_buyer(self, event):
+        if event.keysym in ('Up','Down','Left','Right','Return','Escape'):return
+        term=self.manual_buyer_entry.get().strip()
+        self.update_combobox_autocomplete(self.manual_buyer_entry,self.db.search_buyers(term) if term else [])
+
+
+    def submit_manual_entry(self):
+        prod_id = self.manual_prod_entry.get().split('|')[0].strip()
+        buyer_id = self.manual_buyer_entry.get().split('|')[0].strip()
+        product, buyer = self.db.get_product(prod_id), self.db.get_buyer(buyer_id)
+        if not product or not buyer:
+            messagebox.showerror("无法录入", "请选择已建档的商品和客户", parent=self)
+            return
+        self.create_order_record(buyer, product)
+        self.manual_prod_entry.set('')
+        self.manual_buyer_entry.set('')
+        self.scan_entry.focus_set()
+
+
+    def process_scan_input(self, event=None):
+        raw = self.scan_entry.get().strip()
+        self.scan_entry.delete(0, tk.END)
+        self.lbl_sys_msg.config(text="")
+        if not raw:
+            return
+        if self.current_product is None:
+            self.handle_product_scan(raw)
+        else:
+            self.handle_buyer_scan(raw)
+
+    def handle_product_scan(self, prod_id):
+        """处理商品条码扫码"""
+        product = self.db.get_product(prod_id)
+        self.pending_second = None
+        if not product:
+            self.lbl_sys_msg.config(text=f"请先扫描已建档的商品编号：{prod_id}")
+            self.speak_text("请先扫描商品")
+            return
+        if self.discount and self.discount['product'] != product[0]:
+            self.discount = None
+            self.discount_var.set('标准价格')
+        self.current_product = product
+        self.lbl_ctx_product.config(text=f"当前锁定商品：{product[1]} (¥{product[2]})")
+        
+        self.log_sys([
+            ("🏷️ 锁定商品：", "color_black"),
+            (f"{product[1]}", "color_green")
+        ])
+        
+        self.speak_text(f"商品 {product[1]}")
+        
+    def handle_buyer_scan(self, buyer_id):
+        if self.current_product is None:
+            self.lbl_sys_msg.config(text="请先扫描商品编号")
+            return
+        buyer = self.db.get_buyer(buyer_id)
+        if not buyer:
+            self.pending_second = None
+            self.current_buyer = None
+            self.lbl_sys_msg.config(text=f"客户 {buyer_id} 未建档，请先在基础资料中导入")
+            self.log_sys(f"⚠️ 未录入：客户 {buyer_id} 未建档")
+            self.speak_text("客户未建档")
+            return
+        if self.pending_second and self.pending_second != (buyer_id, self.current_product[0] if self.current_product else None):
+            self.pending_second = None
+        self.log_sys([("👤 客户：", "color_black"),
+                      (f"[{buyer[0]}] {buyer[1]}", "color_blue")])
+        self.speak_text(f"买家 {' '.join(buyer[0])} {buyer[1]}")
+        self.create_order_record(buyer, self.current_product)
+
+
+    def create_order_record(self, buyer, product):
+        return self.commit_entry(buyer, product)
+
+
+    def log_sys(self, content):
+        """【终极升级】：富文本分段渲染引擎 (支持代码级语法高亮)"""
+        now_str = datetime.datetime.now(BEIJING).strftime("%H:%M:%S")
+        self.log_text.config(state=tk.NORMAL)
+        
+        self.log_text.tag_remove("highlight", "1.0", tk.END)
+        
+        if self.log_text.index("end-1c") != "1.0":
+            self.log_text.insert("1.0", "\n")
+            
+        self.log_text.insert("1.0", f"[{now_str}] ", ("color_black", "highlight"))
+        
+        if isinstance(content, str):
+            self.log_text.insert("1.end", content, ("color_black", "highlight"))
+        else:
+            for text, color_tag in content:
+                self.log_text.insert("1.end", text, (color_tag, "highlight"))
+                
+        self.log_text.config(state=tk.DISABLED)
+
+    def build_checkout_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(2, weight=1)
+        
+        ttk.Label(parent, text="财务对账与发货", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        
+        ctrl_frame = ttk.Frame(parent, style="Card.TFrame")
+        ctrl_frame.grid(row=1, column=0, padx=20, sticky="ew")
+        
+        ttk.Label(ctrl_frame, text="买家:", background="#FFFFFF").pack(side=tk.LEFT, padx=(0, 2))
+        self.search_entry = ttk.Combobox(ctrl_frame, width=14, font=self.custom_font)
+        self.search_entry.pack(side=tk.LEFT, padx=(0, 10))
+        self.search_entry.bind("<KeyRelease>", self.fuzzy_search_checkout)
+        self.search_entry.bind("<<ComboboxSelected>>", lambda e: self.load_checkout_data())
+        self.search_entry.bind("<Return>", lambda e: self.load_checkout_data())
+        
+        ttk.Label(ctrl_frame, text="商品:", background="#FFFFFF").pack(side=tk.LEFT, padx=(0, 2))
+        self.search_prod_entry = ttk.Combobox(ctrl_frame, width=14, font=self.custom_font)
+        self.search_prod_entry.pack(side=tk.LEFT, padx=(0, 10))
+        self.search_prod_entry.bind("<KeyRelease>", self.fuzzy_search_prod_checkout)
+        self.search_prod_entry.bind("<<ComboboxSelected>>", lambda e: self.load_checkout_data())
+        self.search_prod_entry.bind("<Return>", lambda e: self.load_checkout_data())
+        
+        ttk.Label(ctrl_frame, text="筛选:", background="#FFFFFF").pack(side=tk.LEFT, padx=(0, 2))
+        self.batch_cbox = ttk.Combobox(ctrl_frame, width=10, state="readonly", font=self.custom_font)
+        self.batch_cbox.pack(side=tk.LEFT, padx=(0, 5))
+        self.batch_cbox.set("未发货")
+        self.batch_cbox.bind("<<ComboboxSelected>>", lambda e: self.load_checkout_data())
+        
+        ttk.Button(ctrl_frame, text="刷新", style="Secondary.TButton", command=self.load_checkout_data).pack(side=tk.LEFT, padx=5)
+        
+        ttk.Label(ctrl_frame, text="筐底¥:", background="#FFFFFF").pack(side=tk.LEFT, padx=(10, 2))
+        self.prepay_var = tk.StringVar(value="0")
+        prepay_entry = ttk.Entry(ctrl_frame, textvariable=self.prepay_var, width=8, justify="right")
+        prepay_entry.pack(side=tk.LEFT)
+        self.prepay_var.trace_add("write", lambda *args: self.calculate_total())
+        prepay_entry.bind("<Return>", lambda e: self.preview_receipt_images())
+        
+        action_frame = ttk.Frame(parent, style="Card.TFrame")
+        action_frame.grid(row=4, column=0, padx=20, pady=(0, 15), sticky="ew")
+        ttk.Button(action_frame, text="移除选中明细", style="Secondary.TButton", command=self.delete_selected_order).pack(side=tk.RIGHT, padx=(5, 0))
+        ttk.Button(action_frame, text="撤销当前批次", style="Secondary.TButton", command=self.undo_checkout_batch).pack(side=tk.RIGHT, padx=5)
+        
+        grid_frame = ttk.Frame(parent, style="Card.TFrame")
+        grid_frame.grid(row=2, column=0, padx=20, pady=10, sticky="nsew")
+        
+        columns = ("check", "order_id", "buyer_id", "buyer", "product", "price", "time", "batch")
+        self.tree_checkout = ttk.Treeview(grid_frame, columns=columns, show="headings", selectmode="extended")
+        
+        self.tree_checkout.heading("check", text="☐ 全选", command=self.toggle_all_checks)
+        self.tree_checkout.heading("order_id", text="系统流水号")
+        self.tree_checkout.heading("buyer_id", text="子买家编号")
+        self.tree_checkout.heading("buyer", text="买家昵称")
+        self.tree_checkout.heading("product", text="购买明细")
+        self.tree_checkout.heading("price", text="单价 (¥)")
+        self.tree_checkout.heading("time", text="扫码时间")
+        self.tree_checkout.heading("batch", text="发货批次")
+        
+        self.tree_checkout.column("check", width=65, anchor="center") # 勾选框列居中
+        self.tree_checkout.column("order_id", width=70, anchor="center")
+        self.tree_checkout.column("buyer_id", width=80, anchor="center")
+        self.tree_checkout.column("buyer", width=140, anchor="center")
+        self.tree_checkout.column("product", anchor="w")
+        self.tree_checkout.column("price", width=70, anchor="center")
+        self.tree_checkout.column("time", width=145, anchor="center")
+        self.tree_checkout.column("batch", width=80, anchor="center")
+        
+        self.tree_checkout.bind("<ButtonRelease-1>", self.on_tree_click)
+        self.tree_checkout.bind("<Double-1>", self.show_order_detail)
+        
+        vsb_checkout = ttk.Scrollbar(grid_frame, orient="vertical", command=self.tree_checkout.yview)
+        self.tree_checkout.configure(yscrollcommand=vsb_checkout.set)
+        vsb_checkout.pack(side=tk.RIGHT, fill=tk.Y, pady=10)
+        self.tree_checkout.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, pady=10)
+        
+        bottom_frame = ttk.Frame(parent, style="Card.TFrame")
+        bottom_frame.grid(row=3, column=0, padx=20, pady=(0,12), sticky="ew")
+        
+        self.lbl_order_stats = ttk.Label(bottom_frame, text="📦 统计中...", font=(self.font_family, 13, "bold"), foreground="#405E57", background="#FFFFFF")
+        self.lbl_order_stats.pack(side=tk.LEFT, padx=(0, 20))
+        
+        self.lbl_total = ttk.Label(bottom_frame, text="应付总计：¥ 0.00", font=(self.font_family, 15, "bold"), foreground="#9F483D", background="#FFFFFF")
+        self.lbl_total.pack(side=tk.LEFT)
+        
+        ttk.Button(action_frame, text="发货选中商品", style="Primary.TButton", command=self.do_checkout_selected).pack(side=tk.RIGHT, padx=(10, 0))
+        ttk.Button(action_frame, text="全单发货", style="Primary.TButton", command=self.do_checkout).pack(side=tk.RIGHT, padx=10)
+        
+        ttk.Button(action_frame, text="图片对账单", style="Primary.TButton", command=self.preview_receipt_images).pack(side=tk.RIGHT)
+        ttk.Button(action_frame, text="恢复移除", command=self.restore_removed_dialog).pack(side=tk.LEFT)
+        ttk.Button(action_frame, text="文字对账单", style="Secondary.TButton", command=self.preview_receipt_text).pack(side=tk.RIGHT, padx=10)
+
+    def on_tree_click(self, event):
+        """处理表格点击事件，模拟勾选框穿透交互"""
+        region = self.tree_checkout.identify_region(event.x, event.y)
+        if region == "cell":
+            col = self.tree_checkout.identify_column(event.x)
+            if col == "#1": # 仅拦截第一列(check列)的点击
+                item = self.tree_checkout.identify_row(event.y)
+                vals = list(self.tree_checkout.item(item, "values"))
+                if vals[7] == "未发货":
+                    vals[0] = "☑" if vals[0] == "☐" else "☐"
+                    self.tree_checkout.item(item, values=vals)
+                    self.check_header_status()
+
+    def check_header_status(self):
+        """联动网关：动态更新表头全选UI状态"""
+        all_checked = True
+        has_unshipped = False
+        for item in self.tree_checkout.get_children():
+            vals = self.tree_checkout.item(item, "values")
+            if vals[7] == "未发货":
+                has_unshipped = True
+                if vals[0] == "☐":
+                    all_checked = False
+                    break
+        self.tree_checkout.heading("check", text="☑ 全选" if (has_unshipped and all_checked) else "☐ 全选")
+
+    def toggle_all_checks(self):
+        """全选/全不选宏指令"""
+        current_text = self.tree_checkout.heading("check")["text"]
+        target_status = "☑" if "☐" in current_text else "☐"
+        
+        for item in self.tree_checkout.get_children():
+            vals = list(self.tree_checkout.item(item, "values"))
+            if vals[7] == "未发货":
+                vals[0] = target_status
+                self.tree_checkout.item(item, values=vals)
+        self.tree_checkout.heading("check", text=f"{target_status} 全选")
+
+
+
+
+
+    def fuzzy_search_checkout(self, event):
+        if event.keysym in ('Up','Down','Left','Right','Return','Escape'):return
+        term=self.search_entry.get().strip()
+        self.update_combobox_autocomplete(self.search_entry,self.db.search_buyers(term) if term else [])
+
+
+    def fuzzy_search_prod_checkout(self, event):
+        """结算台：商品检索引擎的实时联想"""
+        if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
+        term = self.search_prod_entry.get().strip()
+        if not term:
+            self.search_prod_entry['values'] = []
+            self.search_prod_entry.tk.call('ttk::combobox::Unpost', self.search_prod_entry._w)
+            return
+            
+        with self.db.get_conn() as conn:
+            query = """
+                SELECT prod_id, prod_name FROM products 
+                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
+                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC LIMIT 15
+            """
+            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
+        self.update_combobox_autocomplete(self.search_prod_entry, res)
+
+    def load_checkout_data(self):
+        """核心大脑：支持买家、商品双向交叉检索与智能状态感知"""
+        buyer_term = self.search_entry.get().split('|')[0].strip()
+        prod_term = self.search_prod_entry.get().split('|')[0].strip()
+        status = self.batch_cbox.get()
+        
+        with self.db.get_conn() as conn:
+            cursor = conn.cursor()
+            
+            master_id = None
+            if buyer_term:
+                try:master_id=self.db.resolve_group(buyer_term,conn)
+                except ValueError:pass
+            group_context=master_id or ('search:'+buyer_term if buyer_term else None)
+            if getattr(self,'_checkout_group',None)!=group_context:
+                self.prepay_var.set('0')
+                self._checkout_group=group_context
+            if master_id:
+                batches = cursor.execute('''
+                    SELECT DISTINCT o.batch_num FROM orders o
+                    JOIN buyers b ON o.buyer_id = b.buyer_id
+                    WHERE b.master_id = ? AND o.batch_num > 0
+                    ORDER BY o.batch_num DESC
+                ''', (master_id,)).fetchall()
+                batch_list = ["未发货", "已发货", "全部"] + [f"批次 {b[0]}" for b in batches]
+            else:
+                batch_list = ["未发货", "已发货", "全部"]
+                
+            if status not in batch_list:
+                status = "未发货"
+                self.batch_cbox.set("未发货")
+            self.batch_cbox['values'] = batch_list
+
+            query = '''
+                SELECT o.order_id, o.buyer_id, b.buyer_name, o.prod_name, o.price_cents / 100.0, o.create_time, o.batch_num 
+                FROM orders o
+                JOIN buyers b ON o.buyer_id = b.buyer_id
+                JOIN products p ON o.prod_id = p.prod_id
+                WHERE 1=1
+            '''
+            params = []
+            
+            if master_id:
+                query += " AND b.master_id = ?"
+                params.append(master_id)
+            elif buyer_term:
+                query += " AND (b.buyer_id = ? OR UPPER(b.buyer_name) LIKE UPPER(?))"
+                params.extend([buyer_term, f"%{buyer_term}%"])
+                
+            if prod_term:
+                if self.db.get_product(prod_term):
+                    query += " AND p.prod_id=? COLLATE NOCASE";params.append(prod_term)
+                else:
+                    query += " AND (UPPER(p.prod_name) LIKE UPPER(?) OR UPPER(o.prod_name) LIKE UPPER(?))"
+                    params.extend([f"%{prod_term}%",f"%{prod_term}%"])
+                
+            if status == "未发货": query += " AND o.batch_num = 0"
+            elif status == "已发货": query += " AND o.batch_num > 0"
+            elif status.startswith("批次"):
+                try:
+                    b_num = int(status.replace("批次 ", ""))
+                    query += " AND o.batch_num = ?"
+                    params.append(b_num)
+                except: pass
+
+            query += " ORDER BY o.order_id DESC"
+            res = cursor.execute(query, params).fetchall()
+            
+            for item in self.tree_checkout.get_children():
+                self.tree_checkout.delete(item)
+                
+            self.tree_checkout.heading("check", text="☐ 全选") # 数据刷新时重置表头状态
+                
+            for r in res:
+                b_id = r[1] if r[1] else "-"
+                b_name = r[2] if r[2] else "未知"
+                price = f"{r[4]:.2f}" if r[4] is not None else "0.00"
+                batch_str = "未发货" if (r[6] == 0 or r[6] is None) else f"批次 {r[6]}"
+                
+                self.tree_checkout.insert("", "end", values=("☐", r[0], b_id, b_name, r[3], price, display_time(r[5]), batch_str))
+                
+        self.calculate_total()
+        self.update_order_stats(buyer_term, prod_term, status, master_id)
+        
+    def update_order_stats(self, buyer_term, prod_term, status, master_id=None):
+        """结算台专属：双向上下文动态感知数量统计算法"""
+        with self.db.get_conn() as conn:
+            cursor = conn.cursor()
+            
+            cond = "1=1"
+            params = []
+            if master_id:
+                cond += " AND b.master_id = ?"
+                params.append(master_id)
+            elif buyer_term:
+                cond += " AND (b.buyer_id = ? OR UPPER(b.buyer_name) LIKE UPPER(?))"
+                params.extend([buyer_term, f"%{buyer_term}%"])
+                
+            if prod_term:
+                if self.db.get_product(prod_term):
+                    cond += " AND p.prod_id=? COLLATE NOCASE";params.append(prod_term)
+                else:
+                    cond += " AND (UPPER(p.prod_name) LIKE UPPER(?) OR UPPER(o.prod_name) LIKE UPPER(?))"
+                    params.extend([f"%{prod_term}%",f"%{prod_term}%"])
+                
+            q_unshipped = f"SELECT COUNT(1) FROM orders o JOIN buyers b ON o.buyer_id = b.buyer_id JOIN products p ON o.prod_id = p.prod_id WHERE {cond} AND o.batch_num = 0"
+            unshipped = cursor.execute(q_unshipped, params).fetchone()[0]
+            
+            q_shipped = f"SELECT COUNT(1) FROM orders o JOIN buyers b ON o.buyer_id = b.buyer_id JOIN products p ON o.prod_id = p.prod_id WHERE {cond} AND o.batch_num > 0"
+            shipped = cursor.execute(q_shipped, params).fetchone()[0]
+            
+            ctx_name = "全局"
+            if buyer_term and prod_term: ctx_name = "当前指定交集"
+            elif buyer_term: ctx_name = "当前买家"
+            elif prod_term: ctx_name = "当前商品"
+            
+            if status == "未发货":
+                self.lbl_order_stats.config(text=f"📦 {ctx_name}未发货: {unshipped} 件")
+            elif status == "全部":
+                self.lbl_order_stats.config(text=f"📦 {ctx_name}总计 ➔ 未发货: {unshipped} 件 | 累计已发货: {shipped} 件")
+            else: # 包含了“已发货”以及特定“批次号”
+                self.lbl_order_stats.config(text=f"📦 {ctx_name}累计已发货: {shipped} 件")
+
+
+
+    def calculate_total(self):
+        try:
+            prepay = cents(self.prepay_var.get() or '0')
+            total = sum(cents(self.tree_checkout.item(item, 'values')[5]) for item in self.tree_checkout.get_children())
+        except ValueError:
+            self.lbl_total.config(text='筐底金额无效，请填写非负金额，最多两位小数')
+            return
+        self.lbl_total.config(text=f'商品总额 ¥{total/100:.2f} − 预付 ¥{prepay/100:.2f} = 应付 ¥{(total-prepay)/100:.2f}')
+
+
+
+    def _aggregate_receipt_data(self):
+        """公共核心：提取并合并同类项，计算总账单 (服务于图文与文本双模)"""
+        items = self.tree_checkout.get_children()
+        if not items: return None
+        
+        raw_term = self.search_entry.get().strip()
+        term = raw_term.split('|')[0].strip() if '|' in raw_term else raw_term
+        buyer_name_display = "散客/全部订单"
+        
+        if term:
+            with self.db.get_conn() as conn:
+                cursor = conn.cursor()
+                res = cursor.execute('''
+                    SELECT b_master.buyer_name 
+                    FROM buyers b
+                    JOIN buyers b_master ON b.master_id = b_master.buyer_id
+                    WHERE b.buyer_id = ?
+                ''', (term,)).fetchone()
+                
+                if not res:
+                    res = cursor.execute('''
+                        SELECT b_master.buyer_name 
+                        FROM buyers b
+                        JOIN buyers b_master ON b.master_id = b_master.buyer_id
+                        WHERE UPPER(b.buyer_name) LIKE UPPER(?) LIMIT 1
+                    ''', (f"%{term}%",)).fetchone()
+                    
+                buyer_name_display = res[0] if res else raw_term.split('|')[-1].strip()
+
+        from .core import cents
+        prepay = cents(self.prepay_var.get() or '0') / 100
+
+        receipt_data = {}
+        total_price = 0.0
+
+        for item in items:
+            row = self.tree_checkout.item(item, "values")
+            prod_name = row[4]
+            price = float(row[5])
+            key = (prod_name, price)
+            if key in receipt_data:
+                receipt_data[key]['qty'] += 1
+                receipt_data[key]['subtotal'] += price
+            else:
+                receipt_data[key] = {'qty': 1, 'price': price, 'subtotal': price}
+            total_price += price
+
+        final_pay = total_price - prepay
+        now_str = datetime.datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M")
+        
+        return buyer_name_display, prepay, total_price, final_pay, now_str, receipt_data
+
+    def preview_receipt_text(self):
+        """模式 A：生成可直接复制的纯文本小票"""
+        try:
+            self.receipt_bill()
+            data = self._aggregate_receipt_data()
+        except ValueError as exc:
+            messagebox.showwarning('无法生成对账单', str(exc), parent=self)
+            return
+        if not data:
+            messagebox.showwarning("提示", "当前没有可结算的订单明细！")
+            return
+        buyer_name, prepay, total_price, final_pay, now_str, receipt_data = data
+        
+        receipt_text = f"========================\n"
+        receipt_text += f"       购物对账单       \n"
+        receipt_text += f"========================\n"
+        receipt_text += f"时间: {now_str}\n"
+        receipt_text += f"买家: {buyer_name}\n"
+        receipt_text += f"------------------------\n"
+        
+        for idx, ((p_name, _price), d) in enumerate(receipt_data.items(), 1):
+            receipt_text += f"{idx}. {p_name}\n"
+            receipt_text += f"   ¥{d['price']:.2f} x {d['qty']} = ¥{d['subtotal']:.2f}\n"
+            
+        receipt_text += f"------------------------\n"
+        receipt_text += f"商品总额: ¥{total_price:.2f}\n"
+        if prepay > 0:
+            receipt_text += f"预付筐底: -¥{prepay:.2f}\n"
+        receipt_text += f"========================\n"
+        receipt_text += f"【应付总计】: ¥{final_pay:.2f}\n"
+        receipt_text += f"========================"
+
+        preview_win = tk.Toplevel(self)
+        preview_win.title("🧾 纯文本小票预览")
+        preview_win.geometry("380x550")
+        preview_win.configure(bg="#F4F5F4")
+        preview_win.transient(self)
+        preview_win.grab_set()
+
+        txt = tk.Text(preview_win, font=("Courier", 13), bg="#FFFFFF", relief="flat", padx=15, pady=15)
+        txt.insert("1.0", receipt_text)
+        txt.config(state="disabled")
+        txt.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
+
+        def copy_to_clipboard():
+            self.clipboard_clear()
+            self.clipboard_append(receipt_text)
+            messagebox.showinfo("成功", "✅ 文本已复制到剪贴板！", parent=preview_win)
+            preview_win.destroy()
+
+        ttk.Button(preview_win, text="📋 一键复制纯文本并关闭", style="Primary.TButton", command=copy_to_clipboard).pack(pady=(0, 20), padx=20, fill=tk.X)
+
+    def preview_receipt_html(self):
+        """模式 B：生成高级视觉网页小票 (保持上一版的最优排版)"""
+        try:
+            self.receipt_bill()
+            data = self._aggregate_receipt_data()
+        except ValueError as exc:
+            messagebox.showwarning('无法生成对账单', str(exc), parent=self)
+            return
+        if not data:
+            messagebox.showwarning("提示", "当前没有可结算的订单明细！")
+            return
+        buyer_name, prepay, total_price, final_pay, now_str, receipt_data = data
+        buyer_name = html.escape(buyer_name)
+        receipt_data = {(html.escape(name), price): item for (name, price), item in receipt_data.items()}
+        items_html = ""
+        for idx, ((p_name, _price), d) in enumerate(receipt_data.items(), 1):
+            items_html += f"""
+            <div class="item">
+                <div class="item-title">🥖 {idx}. {p_name}</div>
+                <div class="item-detail">
+                    <span class="col-price">¥{d['price']:.2f}</span>
+                    <span class="col-qty">x {d['qty']}</span>
+                    <span class="col-sub">¥{d['subtotal']:.2f}</span>
+                </div>
+            </div>
+            """
+
+        html_content = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <style>
+            * {{ box-sizing: border-box; }}
+            body {{ background-color: #f2f2f2; display: flex; justify-content: center; padding: 40px; font-family: -apple-system, 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Microsoft YaHei', sans-serif; color: #333; }}
+            .receipt-container {{ background-color: #fff4f5; border-radius: 20px; padding: 18px 18px 25px 18px; min-width: 450px; width: max-content; box-shadow: 0 10px 20px rgba(0,0,0,0.1); position: relative; overflow: hidden; margin: 0 auto; }}
+            .receipt-inner {{ background-color: #ffffff; border-radius: 12px; padding: 20px; border: 2px dashed #ffaeb9; }}
+            .header {{ text-align: center; margin-bottom: 15px; }}
+            .shop-name {{ font-size: 26px; font-weight: 900; color: #6fa8dc; text-shadow: 1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 2px 2px 0 #ffaeb9; letter-spacing: 2px; margin-bottom: 10px; }}
+            .sub-title {{ font-size: 16px; font-weight: bold; color: #333; margin-bottom: 15px; }}
+            .buyer-info {{ text-align: center; font-size: 22px; font-weight: bold; margin-bottom: 5px; }}
+            .date-info {{ text-align: center; font-size: 14px; color: #666; margin-bottom: 15px; }}
+            .divider {{ border-top: 2px dotted #ffaeb9; margin: 15px 0; position: relative; }}
+            .divider::before, .divider::after {{ content: '❤'; position: absolute; top: -11px; font-size: 12px; color: #ffaeb9; }}
+            .divider::before {{ left: 20%; }} .divider::after {{ right: 20%; }}
+            .item {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; font-size: 14.5px; gap: 15px; }}
+            .item-title {{ flex: 1; text-align: left; font-weight: 500; overflow-wrap: anywhere; }}
+            .item-detail {{ flex-shrink: 0; display: flex; align-items: baseline; color: #444; font-size: 14px; }}
+            .col-price {{ width: 55px; text-align: right; }}
+            .col-qty {{ width: 35px; text-align: center; color: #888; font-size: 13px; }}
+            .col-sub {{ width: 65px; text-align: right; font-weight: bold; color: #222; }}
+            .summary {{ margin-top: 20px; text-align: right; font-size: 15px; line-height: 1.6; padding-right: 5px; }}
+            .total-box {{ border: 2px solid #333; border-radius: 8px; padding: 10px; text-align: center; font-size: 20px; font-weight: bold; margin-top: 15px; background-color: #fff; }}
+            .decor {{ position: absolute; font-size: 20px; }}
+            .decor-1 {{ top: 10px; left: 10px; }} .decor-2 {{ top: 10px; right: 10px; }}
+            .decor-3 {{ bottom: 10px; left: 10px; }} .decor-4 {{ bottom: 10px; right: 10px; }}
+        </style>
+        </head>
+        <body>
+            <div class="receipt-container">
+                <div class="decor decor-1">🥖</div><div class="decor decor-2">🎀</div>
+                <div class="decor decor-3">✨</div><div class="decor decor-4">🎉</div>
+                <div class="receipt-inner">
+                    <div class="header">
+                        <div class="shop-name">店铺一</div>
+                        <div class="sub-title">✨ 购物对账单 ✨</div>
+                        <div class="date-info">{now_str}</div>
+                    </div>
+                    <div class="divider"></div>
+                    <div class="buyer-info">{buyer_name}</div>
+                    <div class="divider" style="border-top: 2px solid #333;"></div>
+                    <div class="items-list">
+                        {items_html}
+                    </div>
+                    <div class="divider" style="border-top: 2px solid #333;"></div>
+                    <div class="summary">
+                        <div>商品总额: ¥{total_price:.2f}</div>
+                        <div>预付筐底: -¥{prepay:.2f}</div>
+                    <div class="total-box" style="margin-top: 20px;">
+                        应付总计：【{buyer_name}】{final_pay:.2f}
+                    </div>
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+
+        try:
+            fd, path = tempfile.mkstemp(suffix='.html', text=True)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(html_content)
+            webbrowser.open(f"file://{path}")
+        except Exception as e:
+            messagebox.showerror("生成错误", f"无法生成小票文件: {str(e)}")
+
+    def export_csv(self):
+        filename = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], parent=self)
+        if not filename:
+            return
+        def safe(value):
+            value = str(value)
+            return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
+        with open(filename, 'w', newline='', encoding='utf-8-sig') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["流水号", "客户编号", "客户名称", "商品名称", "单价", "录入时间", "发货批次"])
+            for item in self.tree_checkout.get_children():
+                writer.writerow([safe(x) for x in self.tree_checkout.item(item, 'values')[1:]])
+        messagebox.showinfo("完成", "已导出当前查询结果", parent=self)
+
+
+    def build_data_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=1)
+        parent.rowconfigure(1, weight=0)
+        
+        data_tabs = ttk.Notebook(parent)
+        data_tabs.grid(row=0, column=0, columnspan=2, sticky='nsew', padx=6, pady=6)
+        parent.rowconfigure(0, weight=1)
+        products_page = ttk.Frame(data_tabs, style='Card.TFrame')
+        buyers_page = ttk.Frame(data_tabs, style='Card.TFrame')
+        data_tabs.add(products_page, text='商品资料')
+        data_tabs.add(buyers_page, text='客户与关联账号')
+        for page in (products_page, buyers_page):
+            page.rowconfigure(0, weight=1); page.columnconfigure(0, weight=1)
+        frame_prod = ttk.Frame(products_page, style="Card.TFrame")
+        frame_prod.grid(row=0, column=0, rowspan=2, padx=10, pady=10, sticky="nsew")
+        ttk.Label(frame_prod, text="商品字库", style="Title.TLabel").pack(anchor="w", pady=10, padx=10)
+        
+        search_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
+        search_p_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
+        ttk.Label(search_p_frame, text="🔍 搜索定位商品:", background="#FFFFFF").pack(side=tk.LEFT)
+        self.search_prod_data_entry = ttk.Combobox(search_p_frame, font=self.custom_font)
+        self.search_prod_data_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.search_prod_data_entry.bind("<KeyRelease>", self.fuzzy_search_data_product)
+        self.search_prod_data_entry.bind("<<ComboboxSelected>>", self.locate_data_product)
+        self.search_prod_data_entry.bind("<Return>", self.locate_data_product)
+
+        input_p = tk.Frame(frame_prod, background="#FFFFFF")
+        input_p.pack(fill=tk.X, padx=10)
+        input_p.columnconfigure(3, weight=1)
+        ttk.Label(input_p, text="编号(字母数字):", background="#FFFFFF").grid(row=0, column=0, sticky="w")
+        ent_p_id = ttk.Entry(input_p, width=14)
+        ent_p_id.grid(row=0, column=1, padx=(5, 20), pady=5, sticky="w")
+        ttk.Label(input_p, text="名称:", background="#FFFFFF").grid(row=0, column=2, sticky="w")
+        ent_p_name = ttk.Entry(input_p)
+        ent_p_name.grid(row=0, column=3, padx=(5, 10), sticky="ew")
+        ttk.Label(input_p, text="单价 ¥:", background="#FFFFFF").grid(row=1, column=0, sticky="w")
+        ent_p_price = ttk.Entry(input_p, width=14)
+        ent_p_price.grid(row=1, column=1, padx=(5, 20), pady=5, sticky="w")
+
+        def save_product():
+            try:
+                self.db.save_product(ent_p_id.get().strip().upper(), ent_p_name.get().strip(), ent_p_price.get().strip())
+            except ValueError as exc:
+                messagebox.showerror('未保存', str(exc), parent=self); return
+            for field in (ent_p_id, ent_p_name, ent_p_price): field.delete(0, tk.END)
+            self.load_products()
+
+
+        def paste_from_excel():
+            try: records=parse_paste(self.clipboard_get(), 'products')
+            except Exception as exc:
+                messagebox.showerror('未导入', str(exc), parent=self); return
+            self.apply_import(records,'products')
+
+            
+        def delete_product():
+            selected=self.tree_prod.selection()
+            if not selected:
+                messagebox.showwarning('请选择商品','先选中要删除的商品',parent=self); return
+            code=self.tree_prod.item(selected[0],'values')[1]
+            if not messagebox.askyesno('删除商品',f'删除未使用商品 {code}？有购买或历史操作的商品不能删除。',parent=self):return
+            try:self.db.delete_product(code)
+            except ValueError as exc:messagebox.showwarning('未删除',str(exc),parent=self);return
+            self.load_products()
+
+
+        btn_frame = tk.Frame(input_p, background="#FFFFFF")
+        btn_frame.grid(row=1, column=2, columnspan=2, pady=10, sticky="ew")
+        ttk.Button(btn_frame, text="保存(单条)", style="Primary.TButton", command=save_product).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(btn_frame, text="📋 Excel批量", style="Secondary.TButton", command=paste_from_excel).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(btn_frame, text="🗑️ 删除", style="Secondary.TButton", command=delete_product).pack(side=tk.LEFT)
+        
+        tree_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
+        tree_p_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.tree_prod = ttk.Treeview(tree_p_frame, columns=("time", "id", "name", "price"), show="headings", height=12)
+        
+        self.tree_prod.heading("time", text="录入时间", command=self.sort_prod_by_time)
+        self.tree_prod.column("time", width=145, anchor="center")
+        
+        self.tree_prod.heading("id", text="商品编号", command=self.sort_prod_by_id)
+        self.tree_prod.column("id", width=80, anchor="center")
+        
+        self.tree_prod.heading("name", text="商品名称")
+        self.tree_prod.column("name", anchor="w")
+        
+        self.tree_prod.heading("price", text="单价")
+        self.tree_prod.column("price", width=60, anchor="center")
+        
+        vsb_p = ttk.Scrollbar(tree_p_frame, orient="vertical", command=self.tree_prod.yview)
+        self.tree_prod.configure(yscrollcommand=vsb_p.set)
+        vsb_p.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree_prod.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        frame_buyer = ttk.Frame(buyers_page, style="Card.TFrame")
+        frame_buyer.grid(row=0, column=0, rowspan=2, padx=10, pady=10, sticky="nsew")
+        ttk.Label(frame_buyer, text="买家档案库 (主子账号管理)", style="Title.TLabel").pack(anchor="w", pady=10, padx=10)
+        
+        search_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
+        search_b_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
+        ttk.Label(search_b_frame, text="🔍 搜索定位买家:", background="#FFFFFF").pack(side=tk.LEFT)
+        self.search_buyer_data_entry = ttk.Combobox(search_b_frame, font=self.custom_font)
+        self.search_buyer_data_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.search_buyer_data_entry.bind("<KeyRelease>", self.fuzzy_search_data_buyer)
+        self.search_buyer_data_entry.bind("<<ComboboxSelected>>", self.locate_data_buyer)
+        self.search_buyer_data_entry.bind("<Return>", self.locate_data_buyer)
+
+        bind_frame = tk.Frame(frame_buyer, background="#FFFFFF")
+        bind_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
+        
+        ttk.Label(bind_frame, text="子买家编号:", background="#FFFFFF").grid(row=0, column=0, sticky="w")
+        ent_child_id = ttk.Entry(bind_frame, width=12)
+        ent_child_id.grid(row=0, column=1, padx=(5, 15), sticky="w") # 靠左贴紧
+        
+        ttk.Label(bind_frame, text="主编号:", background="#FFFFFF").grid(row=0, column=2, sticky="w")
+        ent_master_id = ttk.Entry(bind_frame, width=12)
+        ent_master_id.grid(row=0, column=3, padx=(5, 20), sticky="w") # 靠左贴紧
+        
+        ttk.Label(bind_frame, text="修改名称:", background="#FFFFFF").grid(row=1, column=0, sticky="w", pady=5)
+        ent_new_name = ttk.Entry(bind_frame, width=32)
+        ent_new_name.grid(row=1, column=1, columnspan=3, padx=(5, 20), pady=5, sticky="we")
+
+        def rename_and_lock_buyer():
+            try:self.db.rename_buyer(ent_child_id.get().strip(),ent_new_name.get().strip())
+            except ValueError as exc:messagebox.showwarning('未更名',str(exc),parent=self);return
+            ent_new_name.delete(0,tk.END);self.load_buyers()
+            messagebox.showinfo('更名成功','已保留名称历史并锁定人工名称',parent=self)
+
+
+        def rollback_buyer_name():
+            if not messagebox.askyesno('恢复名称','恢复最近一次人工更名前的名称并解除锁定？',parent=self):return
+            try:name=self.db.restore_buyer_name(ent_child_id.get().strip())
+            except ValueError as exc:messagebox.showwarning('未恢复',str(exc),parent=self);return
+            self.load_buyers();messagebox.showinfo('已恢复',name,parent=self)
+
+
+        def bind_account():
+            try:self.db.bind_buyer(ent_child_id.get().strip(),ent_master_id.get().strip())
+            except ValueError as exc:messagebox.showwarning('未关联',str(exc),parent=self);return
+            ent_child_id.delete(0,tk.END);ent_master_id.delete(0,tk.END);self.load_buyers()
+            messagebox.showinfo('关联成功','可通过任一关联账号查询。原有不同包裹的批次已保持区分。',parent=self)
+
+
+        def unbind_account():
+            try:self.db.unbind_buyer(ent_child_id.get().strip())
+            except ValueError as exc:messagebox.showwarning('未解绑',str(exc),parent=self);return
+            ent_child_id.delete(0,tk.END);self.load_buyers()
+
+        
+        def delete_buyer():
+            selected=self.tree_buyer.selection()
+            if not selected:messagebox.showwarning('请选择客户','先选中要删除的客户',parent=self);return
+            code=self.tree_buyer.item(selected[0],'values')[0]
+            if not messagebox.askyesno('删除客户',f'删除未使用客户 {code}？已有购买、关联或名称历史的客户会保留。',parent=self):return
+            try:self.db.delete_buyer(code)
+            except ValueError as exc:messagebox.showwarning('未删除',str(exc),parent=self);return
+            self.load_buyers()
+
+        
+        ttk.Button(bind_frame, text="🔗 绑定", style="Primary.TButton", command=bind_account).grid(row=0, column=4, padx=(0, 5), sticky="w")
+        ttk.Button(bind_frame, text="🔓 解绑恢复独立", style="Secondary.TButton", command=unbind_account).grid(row=0, column=5, padx=5, sticky="w")
+        
+        ttk.Button(bind_frame, text="💾 修改并锁定", style="Secondary.TButton", command=rename_and_lock_buyer).grid(row=1, column=4, padx=(0, 5), sticky="w")
+        ttk.Button(bind_frame, text="🔄 撤销恢复", style="Secondary.TButton", command=rollback_buyer_name).grid(row=1, column=5, padx=5, sticky="w")
+        ttk.Button(bind_frame, text="🗑️ 删除选中", style="Secondary.TButton", command=delete_buyer).grid(row=1, column=6, padx=(5, 0), sticky="w")
+        
+        tree_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
+        tree_b_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.tree_buyer = ttk.Treeview(tree_b_frame, columns=("id", "name", "master"), show="headings", height=12)
+        
+        self.tree_buyer.heading("id", text="买家编号", command=self.sort_buyer_by_id)
+        self.tree_buyer.column("id", width=80, anchor="center")
+        
+        self.tree_buyer.heading("name", text="最新名称")
+        self.tree_buyer.column("name", anchor="center")
+        
+        self.tree_buyer.heading("master", text="所属主编号")
+        self.tree_buyer.column("master", width=80, anchor="center")
+        
+        vsb_b = ttk.Scrollbar(tree_b_frame, orient="vertical", command=self.tree_buyer.yview)
+        self.tree_buyer.configure(yscrollcommand=vsb_b.set)
+        vsb_b.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree_buyer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.build_buyer_import(frame_buyer)
+
+    def fuzzy_search_data_product(self, event):
+        if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
+        term = self.search_prod_data_entry.get().strip()
+        if not term:
+            self.search_prod_data_entry['values'] = []
+            self.search_prod_data_entry.tk.call('ttk::combobox::Unpost', self.search_prod_data_entry._w)
+            return
+            
+        with self.db.get_conn() as conn:
+            query = """
+                SELECT prod_id, prod_name FROM products 
+                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
+                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC, CAST(prod_id AS INTEGER) ASC, prod_id ASC LIMIT 15
+            """
+            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
+            
+        self.update_combobox_autocomplete(self.search_prod_data_entry, res)
+
+    def locate_data_product(self, event=None):
+        """自动在表格中选中并滚动跳转到目标商品"""
+        raw_val = self.search_prod_data_entry.get().strip()
+        if not raw_val: return
+        target_id = raw_val.split('|')[0].strip() if '|' in raw_val else raw_val
+        
+        for item in self.tree_prod.get_children():
+            if self.tree_prod.item(item, "values")[1] == target_id:
+                self.tree_prod.selection_set(item)
+                self.tree_prod.see(item)
+                return
+        messagebox.showinfo("提示", "当前底库列表中未找到该商品！")
+
+    def fuzzy_search_data_buyer(self, event):
+        if event.keysym in ('Up','Down','Left','Right','Return','Escape'):return
+        term=self.search_buyer_data_entry.get().strip()
+        self.update_combobox_autocomplete(self.search_buyer_data_entry,self.db.search_buyers(term) if term else [])
+
+
+    def locate_data_buyer(self, event=None):
+        """自动在表格中选中并滚动跳转到目标买家"""
+        raw_val = self.search_buyer_data_entry.get().strip()
+        if not raw_val: return
+        target_id = raw_val.split('|')[0].strip() if '|' in raw_val else raw_val
+        
+        for item in self.tree_buyer.get_children():
+            if self.tree_buyer.item(item, "values")[0] == target_id:
+                self.tree_buyer.selection_set(item)
+                self.tree_buyer.see(item)
+                return
+        messagebox.showinfo("提示", "当前底库列表中未找到该买家！")
+
+    def sort_prod_by_id(self):
+        """触发：按商品编号排序"""
+        if getattr(self, 'prod_sort_col', 'time') == 'id':
+            self.prod_sort_desc = not getattr(self, 'prod_sort_desc', False)
+        else:
+            self.prod_sort_col = 'id'
+            self.prod_sort_desc = False
+        self.load_products()
+
+    def sort_prod_by_time(self):
+        """触发：按录入时间排序"""
+        if getattr(self, 'prod_sort_col', 'time') == 'time':
+            self.prod_sort_desc = not getattr(self, 'prod_sort_desc', True) # 默认开启降序，即最新在最上面
+        else:
+            self.prod_sort_col = 'time'
+            self.prod_sort_desc = True
+        self.load_products()
+
+    def load_products(self):
+        """核心大脑：带智能防呆机制的商品渲染引擎"""
+        for item in self.tree_prod.get_children():
+            self.tree_prod.delete(item)
+            
+        sort_col = getattr(self, 'prod_sort_col', 'time')
+        is_desc = getattr(self, 'prod_sort_desc', True) # 打开页面默认按时间最新在前
+        order_dir = "DESC" if is_desc else "ASC"
+        
+        with self.db.get_conn() as conn:
+            if sort_col == "time":
+                query = f"""
+                    SELECT create_time, prod_id, prod_name, price 
+                    FROM products 
+                    ORDER BY (CASE WHEN create_time IS NULL OR create_time = '' THEN 1 ELSE 0 END) ASC, create_time {order_dir}
+                """
+            else:
+                query = f"SELECT create_time, prod_id, prod_name, price FROM products ORDER BY CAST(prod_id AS INTEGER) {order_dir}, prod_id {order_dir}"
+                
+            for row in conn.execute(query):
+                time_str = display_time(row[0])
+                self.tree_prod.insert("", "end", values=(time_str, row[1], row[2], f"{row[3]:.2f}"))
+
+    def sort_buyer_by_id(self):
+        """控制买家编号的升降序状态"""
+        self.buyer_sort_desc = not getattr(self, 'buyer_sort_desc', True)
+        self.load_buyers()
+
+    def load_buyers(self):
+        for item in self.tree_buyer.get_children(): self.tree_buyer.delete(item)
+        
+        order_dir = "DESC" if getattr(self, 'buyer_sort_desc', True) else "ASC"
+        
+        with self.db.get_conn() as conn:
+            query = f"SELECT buyer_id,buyer_name,master_id FROM buyers ORDER BY CAST(buyer_id AS INTEGER) {order_dir}, buyer_id {order_dir}"
+            for row in conn.execute(query):
+                self.tree_buyer.insert("", "end", values=row)
+    
+
+
+
+
+
+    
+    def build_stats_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+        
+        ttk.Label(parent, text="录入数据统计（按自然日）", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        
+        ctrl_frame = ttk.Frame(parent, style="Card.TFrame")
+        ctrl_frame.grid(row=1, column=0, padx=20, sticky="ew")
+        
+        ttk.Label(ctrl_frame, text="开始日期 (YYYY-MM-DD):", background="#FFFFFF").pack(side=tk.LEFT, padx=(0, 5))
+        self.stat_start_date = tk.StringVar()
+        ent_start = ttk.Entry(ctrl_frame, textvariable=self.stat_start_date, width=12, font=self.custom_font)
+        ent_start.pack(side=tk.LEFT, padx=5)
+        
+        ttk.Label(ctrl_frame, text="结束日期:", background="#FFFFFF").pack(side=tk.LEFT, padx=(15, 5))
+        self.stat_end_date = tk.StringVar()
+        ent_end = ttk.Entry(ctrl_frame, textvariable=self.stat_end_date, width=12, font=self.custom_font)
+        ent_end.pack(side=tk.LEFT, padx=5)
+        
+        today = datetime.datetime.now(BEIJING)
+        self.stat_start_date.set((today - datetime.timedelta(days=7)).strftime("%Y-%m-%d"))
+        self.stat_end_date.set(today.strftime("%Y-%m-%d"))
+        
+        ttk.Button(ctrl_frame, text="📊 生成可视化报表", style="Primary.TButton", command=self.generate_stats_chart).pack(side=tk.LEFT, padx=20)
+        
+        self.chart_canvas = tk.Canvas(parent, bg="#FFFFFF", highlightthickness=1, highlightbackground="#E7EBE8")
+        self.chart_canvas.grid(row=2, column=0, padx=20, pady=20, sticky="nsew")
+        parent.rowconfigure(2, weight=1)
+
+    def generate_stats_chart(self):
+        """按录入自然日绘制金额与有效日增长图"""
+        start_str = self.stat_start_date.get().strip()
+        end_str = self.stat_end_date.get().strip()
+        
+        try:
+            start_date = datetime.datetime.strptime(start_str, "%Y-%m-%d").date()
+            end_date = datetime.datetime.strptime(end_str, "%Y-%m-%d").date()
+        except ValueError:
+            messagebox.showwarning("格式错误", "日期格式不正确，请使用 YYYY-MM-DD！")
+            return
+
+        daily_data = {}
+        curr_date = start_date
+        while curr_date <= end_date:
+            daily_data[curr_date.strftime("%Y-%m-%d")] = 0.0
+            curr_date += datetime.timedelta(days=1)
+
+        with self.db.get_conn() as conn:
+            query = '''
+                SELECT o.create_time, o.price_cents / 100.0 
+                FROM orders o 
+                JOIN products p ON o.prod_id = p.prod_id
+            '''
+            for row in conn.execute(query):
+                time_str = row[0]
+                if not time_str: continue
+                
+                try:
+                    dt = beijing_time(time_str)
+                except ValueError:
+                    continue
+                
+                business_date = dt.date()
+                b_date_str = business_date.strftime("%Y-%m-%d")
+                
+                if b_date_str in daily_data:
+                    daily_data[b_date_str] += float(row[1])
+
+        sorted_dates = sorted(list(daily_data.keys()))
+        amounts = [daily_data[d] for d in sorted_dates]
+        
+        rates = [None] * len(amounts) # 初始化空数组，None 代表不画折线
+        last_valid_amt = None
+        
+        for i, amt in enumerate(amounts):
+            if amt > 200: # 设定有效业务日阈值
+                if last_valid_amt is None:
+                    rates[i] = 0.0  # 画面中的第一个有效点，基准为 0%
+                else:
+                    rates[i] = (amt - last_valid_amt) / last_valid_amt * 100.0
+                last_valid_amt = amt
+            else:
+                rates[i] = None  # 标记为无效点，画图时将直接跳过
+
+        self._draw_native_canvas_chart(sorted_dates, amounts, rates)
+
+    def _draw_native_canvas_chart(self, dates, amounts, rates):
+        """原生 Canvas 渲染引擎，杜绝第三方依赖 (支持噪点过滤与跨越连线)"""
+        self.chart_canvas.delete("all")
+        self.chart_canvas.update_idletasks()
+        
+        c_width = self.chart_canvas.winfo_width()
+        c_height = self.chart_canvas.winfo_height()
+        if c_width < 100: c_width = 800
+        if c_height < 100: c_height = 400
+        
+        pad_left, pad_right, pad_bottom, pad_top = 80, 80, 60, 60
+        plot_width = c_width - pad_left - pad_right
+        plot_height = c_height - pad_top - pad_bottom
+        
+        if not dates: return
+
+        for i in range(5):
+            y = pad_top + i * (plot_height / 4)
+            self.chart_canvas.create_line(pad_left, y, c_width - pad_right, y, fill="#E7EBE8", dash=(4, 4))
+            
+        self.chart_canvas.create_line(pad_left, c_height - pad_bottom, c_width - pad_right, c_height - pad_bottom, width=2, fill="#333333")
+        
+        max_amt = max(amounts) if amounts and max(amounts) > 0 else 100
+        
+        valid_rates = [abs(r) for r in rates if r is not None]
+        max_rate_abs = max(valid_rates) if valid_rates and max(valid_rates) > 0 else 100
+        
+        x_step = plot_width / len(dates)
+        bar_width = min(x_step * 0.5, 60)
+        
+        points_line = []
+        
+        for i, (date_str, amt, rate) in enumerate(zip(dates, amounts, rates)):
+            x_center = pad_left + i * x_step + x_step / 2
+            
+            bar_h = (amt / max_amt) * plot_height
+            y_top = c_height - pad_bottom - bar_h
+            
+            self.chart_canvas.create_rectangle(
+                x_center - bar_width/2, y_top, x_center + bar_width/2, c_height - pad_bottom,
+                fill="#4CA2FF", outline="#405E57", tags=("bar", date_str)
+            )
+            
+            self.chart_canvas.create_text(x_center, y_top - 10, text=f"¥{amt:.0f}", font=(self.font_family, 10, "bold"), fill="#333333")
+            
+            short_date = date_str[5:]
+            self.chart_canvas.create_text(x_center, c_height - pad_bottom + 20, text=short_date, font=(self.font_family, 10), fill="#666666")
+            
+            if rate is not None:
+                y_rate = pad_top + plot_height / 2 - (rate / max_rate_abs) * (plot_height / 2.5)
+                points_line.append((x_center, y_rate, rate)) # 将有效的坐标压入队列
+                
+                color_rate = "#D9001B" if rate >= 0 else "#008A00"
+                sign = "+" if rate > 0 else ""
+                self.chart_canvas.create_text(x_center, y_rate - 15, text=f"{sign}{rate:.1f}%", font=(self.font_family, 10, "bold"), fill=color_rate)
+                self.chart_canvas.create_oval(x_center - 4, y_rate - 4, x_center + 4, y_rate + 4, fill="#FFFFFF", outline=color_rate, width=2)
+
+        for i in range(len(points_line) - 1):
+            x1, y1, r1 = points_line[i]
+            x2, y2, r2 = points_line[i+1]
+            color = "#D9001B" if r2 >= 0 else "#008A00"
+            self.chart_canvas.create_line(x1, y1, x2, y2, fill=color, width=2)
+
+        self.chart_canvas.create_rectangle(pad_left, pad_top - 40, pad_left + 15, pad_top - 25, fill="#4CA2FF")
+        self.chart_canvas.create_text(pad_left + 25, pad_top - 32, text="营业额 (元)", anchor="w", font=(self.font_family, 10))
+        
+        self.chart_canvas.create_line(pad_left + 100, pad_top - 32, pad_left + 130, pad_top - 32, fill="#D9001B", width=2)
+        self.chart_canvas.create_oval(pad_left + 111, pad_top - 36, pad_left + 119, pad_top - 28, fill="#FFF", outline="#D9001B", width=2)
+        self.chart_canvas.create_text(pad_left + 140, pad_top - 32, text="环比增长率 (>¥200核算)", anchor="w", font=(self.font_family, 10))
+
+        self.chart_canvas.tag_bind("bar", "<Enter>", lambda e: self.chart_canvas.config(cursor="hand2"))
+        self.chart_canvas.tag_bind("bar", "<Leave>", lambda e: self.chart_canvas.config(cursor=""))
+        self.chart_canvas.tag_bind("bar", "<Button-1>", self.on_bar_click)
+    
+    def on_bar_click(self, event):
+        """侦听图表点击事件，提取被点击柱子的日期"""
+        item = self.chart_canvas.find_withtag("current")
+        if item:
+            tags = self.chart_canvas.gettags(item[0])
+            if "bar" in tags and len(tags) >= 2:
+                target_date_str = tags[1]
+                self.show_daily_detail(target_date_str)
+
+    def show_daily_detail(self, date_str):
+        """【下钻弹窗】：提取并展示指定营业日的全部订单明细"""
+        detail_win = tk.Toplevel(self)
+        detail_win.title(f"📅 营业明细 - {date_str} (按录入自然日)")
+        detail_win.geometry("900x550")
+        detail_win.transient(self) # 保持在主窗口之上
+        
+        columns = ("order_id", "buyer", "product", "price", "actual_time", "batch")
+        tree = ttk.Treeview(detail_win, columns=columns, show="headings", style="Treeview")
+        
+        tree.heading("order_id", text="流水号")
+        tree.heading("buyer", text="买家昵称")
+        tree.heading("product", text="购买明细")
+        tree.heading("price", text="单价 (¥)")
+        tree.heading("actual_time", text="录入时间")
+        tree.heading("batch", text="发货状态")
+        
+        tree.column("order_id", width=70, anchor="center")
+        tree.column("buyer", width=140, anchor="center")
+        tree.column("product", width=250, anchor="w")
+        tree.column("price", width=70, anchor="center")
+        tree.column("actual_time", width=160, anchor="center")
+        tree.column("batch", width=80, anchor="center")
+        
+        vsb = ttk.Scrollbar(detail_win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y, pady=10)
+        tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=15, pady=10)
+
+        target_date = datetime.datetime.strptime(date_str, "%Y-%m-%d").date()
+        total_amt = 0.0
+        
+        with self.db.get_conn() as conn:
+            query = '''
+                SELECT o.order_id, b.buyer_name, o.prod_name, o.price_cents / 100.0, o.create_time, o.batch_num
+                FROM orders o
+                JOIN buyers b ON o.buyer_id = b.buyer_id
+                JOIN products p ON o.prod_id = p.prod_id
+                ORDER BY o.order_id DESC
+            '''
+            for row in conn.execute(query):
+                time_str = row[4]
+                if not time_str: continue
+                
+                try:
+                    dt = beijing_time(time_str)
+                except ValueError:
+                    continue
+                
+                business_date = dt.date()
+                
+                if business_date == target_date:
+                    batch_str = "未发货" if (row[5] == 0 or row[5] is None) else f"批次 {row[5]}"
+                    price = float(row[3])
+                    total_amt += price
+                    tree.insert("", "end", values=(row[0], row[1], row[2], f"{price:.2f}", display_time(time_str), batch_str))
+
+        bottom_frame = tk.Frame(detail_win, bg="#F4F5F4")
+        bottom_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=15, pady=10)
+        ttk.Label(bottom_frame, text=f"💰 【{date_str}】营业总计：¥ {total_amt:.2f}", font=(self.font_family, 16, "bold"), foreground="#D9001B").pack(side=tk.RIGHT)
+    
+    def on_tab_changed(self, event):
+        """Tab 切换时自动拉取最新数据库数据"""
+        tab = event.widget.tab("current")["text"]
+        if "结算" in tab:
+            self.load_checkout_data()
+        elif "基础数据" in tab:
+            self.load_products()
+            self.load_buyers()
+        elif "扫码" in tab:
+            self.scan_entry.focus() # 回到工作台自动获取焦点
+        elif "看板" in tab:
+            self.generate_stats_chart() # 自动刷新统计大屏
+
+    def build_buyer_import(self, parent):
+        bar = ttk.Frame(parent)
+        bar.pack(fill=tk.X, padx=10, pady=8)
+        ttk.Button(bar, text="新增客户 / 粘贴客户", command=lambda: self.import_records("customers")).pack(side=tk.LEFT)
+        ttk.Button(bar, text="导入客户Excel", command=lambda: self.import_excel("customers")).pack(side=tk.LEFT, padx=5)
+        ttk.Button(bar, text="导入商品Excel", command=lambda: self.import_excel("products")).pack(side=tk.LEFT)
+
+    def import_records(self, kind):
+        dialog=tk.Toplevel(self);dialog.title('客户建档');dialog.geometry('560x360');dialog.transient(self);dialog.grab_set()
+        ttk.Label(dialog,text='从Excel复制两列：客户名称、客户编号（可含表头）',padding=12).pack()
+        field=tk.Text(dialog,height=12);field.pack(fill=tk.BOTH,expand=True,padx=15)
+        def submit():
+            try:records=parse_paste(field.get('1.0','end'),kind)
+            except Exception as exc:messagebox.showerror('整批未导入',str(exc),parent=dialog);return
+            if self.apply_import(records,kind):dialog.destroy()
+        ttk.Button(dialog,text='导入客户',command=submit,style='Primary.TButton').pack(pady=12)
+
+
+    def import_excel(self, kind):
+        filename = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")], parent=self)
+        if not filename:
+            return
+        try:
+            report = normalize(Path(filename), kind)
+            if report['errors']:
+                raise ValueError("\n".join(f"第{x['excel_row']}行：{x['message']}" for x in report['errors'][:15]))
+            self.apply_import(report['rows'], kind)
+        except Exception as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+
+    def apply_import(self, rows, kind):
+        try:
+            changed, unchanged = self.db.import_records(rows, kind)
+        except Exception as exc:
+            messagebox.showerror('整批未导入', str(exc), parent=self)
+            return False
+        self.load_buyers(); self.load_products()
+        messagebox.showinfo('导入完成', f'新增或更新 {changed} 条，未变化 {unchanged} 条', parent=self)
+        return True
+
+
+    def set_editing(self, enabled):
+        if enabled:
+            for widget, state in list(self._disabled_widgets.items()):
+                try: widget.configure(state=state)
+                except tk.TclError: pass
+            self._disabled_widgets.clear()
+            return
+        def visit(parent):
+            for widget in parent.winfo_children():
+                try:
+                    state = widget.cget('state')
+                    if widget not in self._disabled_widgets:
+                        self._disabled_widgets[widget] = state
+                    widget.configure(state='disabled')
+                except tk.TclError: pass
+                visit(widget)
+        visit(self.notebook)
+
+    def startup_gate(self):
+        if self.local_demo:
+            messagebox.showwarning("仅供本地模拟测试", "本窗口不会下载或上传数据，禁止用于正式双机作业。", parent=self)
+            return
+        self.sync_ui.start('启动')
+
+    def sync_alert(self, context):
+        if self.local_demo:
+            messagebox.showwarning('本地模拟测试', '本地测试模式不连接云端，未进行同步。', parent=self)
+            return
+        self.sync_ui.start(context)
+
+    def request_close(self):
+        if self.sync_ui.busy:
+            self.bell()
+            return
+        if self.local_demo:
+            messagebox.showwarning("本地测试退出 · 未同步", "本次为本地模拟测试，没有上传云端。数据仅保存在本机。", parent=self)
+            self.sync_ui.start('退出')
+            return
+        self.sync_ui.start('退出')
+
+    def destroy(self):
+        if hasattr(self, 'speech'):
+            self.speech.close()
+        super().destroy()
+
+    def show_order_detail(self, event=None):
+        if event is not None and self.tree_checkout.identify_column(event.x) == '#1':
+            return
+        selected = self.tree_checkout.selection()
+        if not selected:
+            return
+        order_id = self.tree_checkout.item(selected[0], 'values')[1]
+        with self.db.get_conn() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute('SELECT o.*,b.buyer_name FROM orders o JOIN buyers b ON b.buyer_id=o.buyer_id WHERE o.order_id=?', (order_id,)).fetchone()
+        if not row:
+            return
+        messagebox.showinfo('录入明细', f"客户：[{row['buyer_id']}] {row['buyer_name']}\n商品：[{row['prod_id']}] {row['prod_name']}\n原价：¥{row['original_price_cents']/100:.2f}\n成交价：¥{row['price_cents']/100:.2f}\n折扣原因：{row['discount_reason'] or '无'}\n录入时间：{display_time(row['create_time'])}\n发货批次：{row['batch_num'] or '未发货'}", parent=self)
