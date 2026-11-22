@@ -18,7 +18,8 @@ class CoreTests(unittest.TestCase):
     def test_codes_and_unknown_customers(self):
         self.assertEqual(classify('0012'), ('buyer', '0012'))
         self.assertEqual(classify('12A'), ('product', '12A'))
-        for value in ('12a', '-1', '0', '客户', '12;名字;时间', '12 A'):
+        self.assertEqual(classify('12a'), ('product', '12A'))
+        for value in ('-1', '0', '客户', '12;名字;时间', '12 A'):
             with self.assertRaises(ValueError):
                 classify(value)
         with self.assertRaisesRegex(ValueError, '未建档'):

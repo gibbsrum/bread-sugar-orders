@@ -33,6 +33,45 @@ class UITests(unittest.TestCase):
         self.app.scan_entry.insert(0, code)
         self.app.process_scan_input()
 
+    def test_autocomplete_sizes_to_text_and_scrolls_when_capped(self):
+        from tkinter import font
+
+        self.app.geometry('1060x740+10+10')
+        self.app.deiconify()
+        self.app.update()
+        entry = self.app.manual_prod_entry
+        name = '全年限定奶油面包手帐装饰与复古邮票套装' * 2
+        self.app.update_combobox_autocomplete(entry, [('A1', name)])
+        self.app.update()
+        listing = entry.custom_listbox
+        metrics = font.Font(root=self.app, font=listing.cget('font'))
+        self.assertGreaterEqual(listing.winfo_width(), metrics.measure('A1 | ' + name))
+        popup = entry.custom_popdown
+        self.assertEqual(popup.winfo_rootx(), entry.winfo_rootx())
+        self.assertEqual(popup.winfo_rooty(), entry.winfo_rooty() + entry.winfo_height())
+        self.app.update_combobox_autocomplete(entry, [('A1', name * 4)] * 15)
+        self.app.update()
+        self.assertTrue(all(scrollbar.winfo_ismapped() for scrollbar in entry.autocomplete_scrollbars))
+        self.assertLessEqual(entry.custom_popdown.winfo_width(), self.app.winfo_width())
+        listing.selection_set(0)
+        self.app.choose_autocomplete(entry)
+        self.assertEqual(entry.get(), 'A1 | ' + name * 4)
+        self.assertIsNone(entry.custom_popdown)
+        self.app.update_combobox_autocomplete(entry, [('A1', name)])
+        self.app.update_combobox_autocomplete(entry, [])
+        self.assertIsNone(entry.custom_popdown)
+
+    def test_workspace_navigation_and_button_shortcuts(self):
+        for index, button in enumerate(self.app.navigation_buttons):
+            button.invoke()
+            self.app.update()
+            self.assertEqual(self.app.notebook.index('current'), index)
+            self.assertTrue(button.instate(['selected']))
+        self.assertEqual(self.app.shortcut_controls['discount'].cget('text'), '快速折扣（F7）')
+        self.app.preferences.value['keys']['discount'] = 'F10'
+        self.app.refresh_shortcuts()
+        self.assertEqual(self.app.shortcut_controls['discount'].cget('text'), '快速折扣（F10）')
+
     def test_pair_locked_mode_and_historical_receipt(self):
         self.scan('001')
         self.assertIsNone(self.app.current_product)

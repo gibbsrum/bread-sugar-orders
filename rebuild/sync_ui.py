@@ -4,6 +4,19 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 
+def show_centered_modal(dialog, parent):
+    parent.update_idletasks()
+    dialog.update_idletasks()
+    width = dialog.winfo_reqwidth()
+    height = dialog.winfo_reqheight()
+    x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+    dialog.geometry(f'{width}x{height}+{x}+{y}')
+    dialog.deiconify()
+    dialog.lift()
+    dialog.grab_set()
+
+
 class SyncUI:
     def __init__(self, app, connection):
         self.app, self.connection = app, connection
@@ -17,11 +30,12 @@ class SyncUI:
         self.busy = True
         self.app.set_editing(False)
         self.progress = tk.Toplevel(self.app)
+        self.progress.withdraw()
         self.progress.title(context+'同步中')
         self.progress.transient(self.app)
-        self.progress.grab_set()
         self.progress.protocol('WM_DELETE_WINDOW', self.app.bell)
         ttk.Label(self.progress, text='正在校验并同步数据，请勿关闭电脑…', padding=28).pack()
+        show_centered_modal(self.progress, self.app)
         result = queue.Queue()
         def worker():
             try:
@@ -76,11 +90,10 @@ class SyncUI:
     def failure(self, context, error):
         self.app.set_editing(False)
         alert = tk.Toplevel(self.app)
+        alert.withdraw()
         alert.title('⚠ '+context+'同步异常 · 必须处理')
         alert.configure(bg='#FEE4E2')
         alert.transient(self.app)
-        alert.grab_set()
-        alert.geometry('620x310')
         tk.Label(alert, text='数据同步未完成', bg='#FEE4E2', fg='#B42318', font=(self.app.font_family, 20, 'bold')).pack(pady=16)
         tk.Label(alert, text=str(error)+'\n\n本地数据已保留。另一台电脑可能没有这些修改。\n在确认同步成功前，请勿切换到另一台电脑编辑。', bg='#FEE4E2', fg='#7A271A', wraplength=570, justify='left').pack(padx=20)
         buttons = ttk.Frame(alert)
@@ -106,12 +119,13 @@ class SyncUI:
                     if messagebox.askyesno('确认保留未同步数据后退出', '尚未上传成功！\n本地修改保留，下一次启动会重试。\n请勿立即切换另一台电脑编辑。\n\n仍然退出？', default='no', parent=alert):
                         self.app.destroy()
                 ttk.Button(buttons, text='保留未同步数据后退出', command=leave).pack(side=tk.RIGHT)
+        show_centered_modal(alert, self.app)
 
     def authorize(self, parent, on_success):
         dialog = tk.Toplevel(parent)
+        dialog.withdraw()
         dialog.title('设备授权')
         dialog.transient(parent)
-        dialog.grab_set()
         ttk.Label(dialog, text=self.connection.base, padding=8).pack()
         ttk.Label(dialog, text='设备编号（交给管理员生成授权码）').pack()
         device = ttk.Entry(dialog, width=58)
@@ -173,3 +187,4 @@ class SyncUI:
         discard = ttk.Button(controls, text='清除被拒绝的请求', command=discard_rejected, state='disabled')
         discard.pack(side=tk.LEFT, padx=5)
         dialog.protocol('WM_DELETE_WINDOW', lambda: None if pending else (dialog.destroy(), parent.grab_set()))
+        show_centered_modal(dialog, parent)

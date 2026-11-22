@@ -28,7 +28,10 @@ class ScanTools:
 
     def refresh_shortcuts(self):
         keys = self.preferences.value['keys']
-        self.shortcuts_var.set('   ·   '.join(f'{key.replace("Control-", "Ctrl+")} {LABELS[action]}' for action, key in keys.items()))
+        for action, control in self.shortcut_controls.items():
+            key = keys[action].replace('Control-', 'Ctrl+').replace('Alt-', 'Alt+').replace('Shift-', 'Shift+')
+            key = 'Esc' if key == 'Escape' else key
+            control.config(text=f'{self.shortcut_labels[action]}（{key}）')
 
     def toggle_mode(self):
         self.keep_prod_var.set(not self.keep_prod_var.get())

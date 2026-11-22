@@ -1,6 +1,6 @@
 """保留旧5.4版交互的本地预览；Cloudflare接入前默认禁止正式运行。"""
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, font as tkfont
 import sqlite3, datetime, os, csv, re, webbrowser, tempfile, platform, subprocess, html
 from pathlib import Path
 from decimal import Decimal
@@ -16,6 +16,9 @@ from .business_ui import BusinessUI
 from .backup_ui import BackupUI
 from .backup_service import BackupService
 from .import_xlsx import parse_paste
+
+VERSION = "1.8.0-preview.6"
+
 
 class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def __init__(self, db_path, local_demo=False, connection=None):
@@ -35,7 +38,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         from .sync_ui import SyncUI
         self.sync_ui = SyncUI(self, connection)
         self._disabled_widgets = {}
-        self.title("店铺一 · 订单管理 v1.7.0")
+        self.title(f"店铺一 · 订单管理 v{VERSION}")
         if platform.system() == "Windows":
             self.iconbitmap(default=str(Path(__file__).with_name("windows") / "bread.ico"))
         self.geometry("1240x840")
@@ -44,8 +47,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         sys_plat = platform.system()
         self.font_family = "Microsoft YaHei" if sys_plat == "Windows" else "Helvetica"
         
-        self.custom_font = (self.font_family, 11)
-        self.title_font = (self.font_family, 16, "bold")
+        self.custom_font = (self.font_family, 10)
+        self.title_font = (self.font_family, 18, "bold")
         
         self.option_add("*Font", self.custom_font)
         self.option_add("*TCombobox*Listbox*Font", self.custom_font)
@@ -65,9 +68,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.request_close)
         if not self.local_demo:
             self.set_editing(False)
-        self.after(100, self.startup_gate)
+        self._startup_job = self.after(100, self.startup_gate)
         if not self.local_demo:
-            self.after(500, self.backup_tick)
+            self._initial_backup_job = self.after(500, self.backup_tick)
 
 
 
@@ -82,20 +85,19 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     
     def build_global_header(self):
-        """构建全局置顶的时间戳状态横幅"""
-        self.header_frame = tk.Frame(self, bg="#EDF3EF") # 使用非常柔和的浅蓝色作为醒目背景
-        self.header_frame.pack(fill=tk.X, side=tk.TOP)
-        
-        self.lbl_sync_time = tk.Label(
-            self.header_frame,
-            text="☁️ 数据云端同步时间检测中...",
-            bg="#EDF3EF",
-            fg="#405E57",
-            font=(self.font_family, 12, "bold")
-        )
-        ttk.Button(self.header_frame, text="同步数据", command=lambda: self.sync_alert("手动")).pack(side=tk.RIGHT, padx=10)
-        ttk.Button(self.header_frame, text="本地备份", command=self.backup_panel).pack(side=tk.RIGHT, padx=5)
-        self.lbl_sync_time.pack(fill=tk.X, pady=6) # pady=6 增加上下留白，使其更加舒展显眼
+        toolbar = ttk.Frame(self, style='Card.TFrame', padding=(22, 12))
+        toolbar.pack(fill=tk.X)
+        ttk.Label(toolbar, text='店铺一', style='Brand.TLabel', font=(self.font_family, 14, 'bold')).pack(side=tk.LEFT)
+        ttk.Label(toolbar, text='订单管理', style='Muted.Card.TLabel').pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(toolbar, text='本地备份', command=self.backup_panel).pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Button(toolbar, text='同步数据', style='Primary.TButton',
+                   command=lambda: self.sync_alert('手动')).pack(side=tk.RIGHT, padx=(0, 8))
+
+        self.header_frame = ttk.Frame(self, padding=(20, 8, 20, 0))
+        self.header_frame.pack(fill=tk.X)
+        self.lbl_sync_time = tk.Label(self.header_frame, justify=tk.LEFT, anchor='w',
+                                      padx=12, pady=6, font=self.custom_font)
+        self.lbl_sync_time.pack(fill=tk.X)
 
     def poll_db_timestamp(self):
         state = self.db.sync_status()
@@ -114,50 +116,65 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         if backup['error']:color,background='#B42318','#FEE4E2'
         backup_text='本地备份异常，请点本地备份核查' if backup['error'] else ('本地备份中' if self.backup_service.busy else '本地备份：'+display_time(backup['last_success'], '尚未备份'))
         self.lbl_sync_time.config(text=f"{label}\n待上传变更 {pending} | 下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}\n{backup_text}",
-                                  fg=color, bg=background, wraplength=max(self.winfo_width()-320, 500))
-        self.after(1000, self.poll_db_timestamp)
+                                  fg=color, bg=background, wraplength=max(self.winfo_width()-72, 500))
+        self._status_job = self.after(1000, self.poll_db_timestamp)
 
     def setup_styles(self):
         style = ttk.Style(self)
         if 'clam' in style.theme_names():
             style.theme_use('clam')
-            
-        BG_COLOR = "#F4F5F4"
-        FG_COLOR = "#333333"
-        ACCENT = "#405E57"
-        
-        self.configure(bg=BG_COLOR)
-        
-        style.configure("TNotebook", background=BG_COLOR, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=[24, 12], font=self.custom_font,
-                        background="#E7EBE8", foreground=FG_COLOR, borderwidth=0)
-        style.map("TNotebook.Tab", background=[("selected", "#FFFFFF")], foreground=[("selected", ACCENT)])
-        
-        style.configure("TFrame", background=BG_COLOR)
-        style.configure("Card.TFrame", background="#FFFFFF", relief="flat")
-        style.configure("TLabel", background=BG_COLOR, foreground=FG_COLOR, font=self.custom_font)
-        style.configure("Title.TLabel", font=self.title_font, foreground="#111111", background="#FFFFFF")
-        style.configure("Alert.TLabel", font=self.custom_font, foreground="#D9001B", background="#FFFFFF")
-        
-        style.configure('TButton', background='#EDF1EE', foreground='#344B43', padding=(12, 7), borderwidth=0, relief='flat')
-        style.map('TButton', background=[('active', '#DDE7E0')])
-        style.configure('TCheckbutton', background='#FFFFFF', foreground='#344B43', padding=4)
-        style.configure('TNotebook', relief='flat')
-        style.configure("TEntry", font=self.custom_font)
-        style.configure("TCombobox", font=self.custom_font)
-        
-        style.configure("Primary.TButton", font=self.custom_font, background=ACCENT, foreground="white", padding=8, borderwidth=0)
-        style.map("Primary.TButton", background=[("active", "#304A43")])
-        style.configure("Secondary.TButton", font=self.custom_font, background="#E7EBE8", foreground=FG_COLOR, padding=8, borderwidth=0)
-        
-        style.configure("Treeview", font=self.custom_font, rowheight=30, borderwidth=0)
-        style.configure("Treeview.Heading", font=(self.font_family, 11, "bold"), background="#E7EBE8", foreground=FG_COLOR, borderwidth=0)
-        style.map("Treeview", background=[("selected", "#EDF3EF")], foreground=[("selected", ACCENT)])
+
+        canvas, surface = '#F3F3F8', '#FFFFFF'
+        ink, muted = '#202134', '#5E6077'
+        accent, selection, border = '#5142A5', '#ECE9FC', '#DCDDEC'
+        self.configure(bg=canvas)
+        style.configure('TFrame', background=canvas)
+        style.configure('Card.TFrame', background=surface)
+        style.configure('TLabel', background=surface, foreground=ink, font=self.custom_font)
+        style.configure('Title.TLabel', background=surface, foreground=ink, font=self.title_font)
+        style.configure('Brand.TLabel', background=surface, foreground=ink, font=(self.font_family, 14, 'bold'))
+        style.configure('Muted.Card.TLabel', background=surface, foreground=muted)
+        style.configure('Alert.TLabel', background=surface, foreground='#B42318', font=self.custom_font)
+
+        style.configure('TNotebook', background=surface, borderwidth=0, tabmargins=(12, 5, 0, 0))
+        style.configure('TNotebook.Tab', padding=(16, 8), font=self.custom_font,
+                        background=surface, foreground=muted, borderwidth=0)
+        style.map('TNotebook.Tab', background=[('selected', selection), ('active', '#F4F1FF')],
+                  foreground=[('selected', accent), ('active', ink)])
+        style.layout('Workspace.TNotebook', [('Notebook.padding', {'sticky': 'nsew'})])
+        style.layout('Workspace.TNotebook.Tab', [])
+        style.configure('Workspace.TNotebook', background=surface)
+        style.configure('Nav.TButton', background=canvas, foreground=muted, padding=(16, 8), borderwidth=0)
+        style.map('Nav.TButton', background=[('selected', selection), ('active', '#E9E7F2')],
+                  foreground=[('selected', accent), ('active', ink)])
+
+        style.configure('TButton', font=self.custom_font, background='#F1F1F7', foreground=ink,
+                        bordercolor=border, padding=(10, 6), borderwidth=1, relief='flat')
+        style.map('TButton', background=[('pressed', selection), ('active', '#E8E8F4')],
+                  foreground=[('disabled', '#77788B')])
+        style.configure('Primary.TButton', background=accent, foreground=surface, bordercolor=accent)
+        style.map('Primary.TButton', background=[('disabled', '#E9E8F0'), ('pressed', '#382B83'), ('active', '#433591')],
+                  foreground=[('disabled', '#77788B')])
+        style.configure('Secondary.TButton', background=surface)
+        style.configure('TCheckbutton', background=surface, foreground=ink, padding=4)
+        for control in ('TEntry', 'TCombobox'):
+            style.configure(control, fieldbackground=surface, foreground=ink,
+                            bordercolor=border, lightcolor=surface, darkcolor=surface, padding=4)
+            style.map(control, bordercolor=[('focus', accent)],
+                      fieldbackground=[('disabled', '#F1F1F7'), ('readonly', surface)])
+        style.configure('Scan.TEntry', padding=(10, 7))
+        style.configure('Treeview', background=surface, fieldbackground=surface,
+                        foreground=ink, font=self.custom_font, rowheight=30, borderwidth=0)
+        style.configure('Treeview.Heading', font=(self.font_family, 10, 'bold'),
+                        padding=(6, 8), background='#F1F1F7', foreground=muted, borderwidth=0)
+        style.map('Treeview', background=[('selected', selection)], foreground=[('selected', '#382B83')])
 
     def build_ui(self):
         """构建主窗口的三大 Tab"""
-        self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        navigation = ttk.Frame(self, padding=(20, 7, 20, 2))
+        navigation.pack(fill=tk.X)
+        self.notebook = ttk.Notebook(self, style="Workspace.TNotebook")
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=20, pady=(3, 14))
         
         self.tab_scan = ttk.Frame(self.notebook, style="Card.TFrame")
         self.build_scan_tab(self.tab_scan)
@@ -175,18 +192,27 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.build_stats_tab(self.tab_stats)
         self.notebook.add(self.tab_stats, text="统计看板")
         
+        self.navigation_buttons = []
+        for index in range(self.notebook.index('end')):
+            button = ttk.Button(navigation, text=self.notebook.tab(index, 'text'), style='Nav.TButton',
+                                command=lambda tab=index: self.notebook.select(tab),
+                                width=12, takefocus=True)
+            button.pack(side=tk.LEFT, padx=(0, 5))
+            self.navigation_buttons.append(button)
+        self.navigation_buttons[0].state(['selected'])
+        self.notebook.enable_traversal()
         self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
 
     def build_scan_tab(self, parent):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(5, weight=1)
         
-        ttk.Label(parent, text="扫码工作台", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        ttk.Label(parent, text="扫码工作台", style="Title.TLabel", font=self.title_font).grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
         
         input_frame = ttk.Frame(parent, style="Card.TFrame")
         input_frame.grid(row=1, column=0, padx=20, pady=5, sticky="ew")
         ttk.Label(input_frame, text="先扫描商品编号，再扫描客户编号 · 更换商品请先取消待配对", background="#FFFFFF").pack(anchor="w")
-        self.scan_entry = ttk.Entry(input_frame, font=(self.font_family, 24), width=40)
+        self.scan_entry = ttk.Entry(input_frame, style="Scan.TEntry", font=(self.font_family, 21), width=40)
         self.scan_entry.pack(fill=tk.X, pady=(5, 0))
         self.scan_entry.bind("<Return>", self.process_scan_input)
         self.scan_entry.focus()
@@ -195,7 +221,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.status_frame.grid(row=2, column=0, padx=20, pady=5, sticky="ew")
         
         self.lbl_ctx_product = ttk.Label(self.status_frame, text="当前锁定商品：[无]", font=(self.font_family, 14), background="#FFFFFF", foreground="#405E57")
-        self.lbl_ctx_product.pack(anchor="w", padx=4, pady=(2, 4))
+        self.lbl_ctx_product.pack(fill=tk.X, padx=4, pady=(2, 4))
+        self.status_frame.bind('<Configure>', lambda event: self.lbl_ctx_product.configure(wraplength=max(100, event.width-12)))
         
         self.keep_prod_var = tk.BooleanVar(value=False)
         self.chk_keep_prod = ttk.Checkbutton(self.status_frame, text="连续录入", variable=self.keep_prod_var, command=self.mode_changed)
@@ -205,7 +232,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.chk_voice.pack(side=tk.LEFT, padx=5)
         
         self.lbl_sys_msg = ttk.Label(self.status_frame, text="", style="Alert.TLabel")
-        self.lbl_sys_msg.pack(side=tk.RIGHT, padx=10)
+        self.lbl_sys_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        self.lbl_sys_msg.bind('<Configure>', lambda event: self.lbl_sys_msg.configure(wraplength=max(100, event.width-12)))
         tools = ttk.Frame(parent, style='Card.TFrame')
         tools.grid(row=3, column=0, padx=20, pady=8, sticky='ew')
         self.mode_var = tk.StringVar(value='配对录入 · 先商品后客户')
@@ -213,22 +241,30 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.mode_label.pack(anchor='w')
         actions = ttk.Frame(tools, style='Card.TFrame'); actions.pack(fill=tk.X, pady=5)
         ttk.Button(actions, text='全场折扣', command=self.session_discount_dialog).pack(side=tk.LEFT, padx=(0,6))
-        ttk.Button(actions, text='快速折扣', command=self.discount_dialog).pack(side=tk.LEFT, padx=(0,6))
-        ttk.Button(actions, text='确认再录一件', command=self.confirm_second).pack(side=tk.LEFT, padx=6)
-        ttk.Button(actions, text='撤销最近录入', command=self.undo_recent).pack(side=tk.LEFT, padx=6)
-        ttk.Button(actions, text='取消待配对', command=self.cancel_pair).pack(side=tk.LEFT, padx=6)
+        quick_discount_button = ttk.Button(actions, text='快速折扣', command=self.discount_dialog)
+        quick_discount_button.pack(side=tk.LEFT, padx=(0,6))
+        confirm_button = ttk.Button(actions, text='确认再录一件', command=self.confirm_second)
+        confirm_button.pack(side=tk.LEFT, padx=6)
+        undo_button = ttk.Button(actions, text='撤销最近录入', command=self.undo_recent)
+        undo_button.pack(side=tk.LEFT, padx=6)
+        cancel_button = ttk.Button(actions, text='取消待配对', command=self.cancel_pair)
+        cancel_button.pack(side=tk.LEFT, padx=6)
         ttk.Button(actions, text='快捷键与语音', command=self.action_settings).pack(side=tk.RIGHT)
         self.session_discount_banner = tk.Label(tools, bg='#FEE4E2', fg='#B42318',
                                                 font=(self.font_family, 12, 'bold'), padx=8, pady=5)
         self.discount_var = tk.StringVar(value='标准价格')
         self.discount_label = ttk.Label(tools, textvariable=self.discount_var, foreground='#9A6700', background='white')
         self.discount_label.pack(anchor='w')
-        self.shortcuts_var = tk.StringVar()
-        ttk.Label(tools, textvariable=self.shortcuts_var, background='white', foreground='#65716C', wraplength=1100).pack(anchor='w', pady=5)
+        self.shortcut_controls = {
+            'mode': self.chk_keep_prod, 'voice': self.chk_voice,
+            'discount': quick_discount_button, 'confirm': confirm_button,
+            'undo': undo_button, 'cancel': cancel_button,
+        }
+        self.shortcut_labels = {action: control.cget('text') for action, control in self.shortcut_controls.items()}
 
         manual_frame = ttk.Frame(parent, style="Card.TFrame")
         manual_frame.grid(row=4, column=0, padx=20, pady=5, sticky="ew")
-        ttk.Label(manual_frame, text="手动补录 · 支持名称与编号搜索", background="#FFFFFF", font=("Helvetica", 10, "bold")).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0,5))
+        ttk.Label(manual_frame, text="手动补录 · 支持名称与编号搜索", background="#FFFFFF", font=(self.font_family, 10, "bold")).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0,5))
         
         ttk.Label(manual_frame, text="搜索商品:", background="#FFFFFF").grid(row=1, column=0, sticky="w")
         self.manual_prod_entry = ttk.Combobox(manual_frame, width=30, font=self.custom_font)
@@ -244,9 +280,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         
         log_frame = ttk.Frame(parent, style="Card.TFrame")
         log_frame.grid(row=5, column=0, padx=20, pady=10, sticky="nsew")
-        ttk.Label(log_frame, text="最近录入流水", background="#FFFFFF", font=("Helvetica", 12, "bold")).pack(anchor="w", pady=(0, 10))
+        ttk.Label(log_frame, text="最近录入流水", background="#FFFFFF", font=(self.font_family, 11, "bold")).pack(anchor="w", pady=(0, 10))
         
-        self.log_text = tk.Text(log_frame, font=self.custom_font, bg="#FAFAFA", relief="flat", highlightthickness=1, highlightcolor="#E7EBE8", height=10)
+        self.log_text = tk.Text(log_frame, font=self.custom_font, bg="#F7F7FA", relief="flat", padx=12, pady=8, highlightthickness=1, highlightbackground="#E0E0EC", height=10)
         self.log_text.pack(fill=tk.BOTH, expand=True)
         self.log_text.config(state=tk.DISABLED) # 默认设为只读模式
         
@@ -257,108 +293,203 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.log_text.tag_configure("color_green", foreground="#008A00") # 商品及成功订单：绿色
         self.log_text.tag_configure("color_black", foreground="#333333") # 默认黑色兜底
 
-    def update_combobox_autocomplete(self, widget, res):
-        """【终极修复】：弃用 Windows 原生下拉框，构建无焦点抢夺的独立悬浮列表"""
-        widget['values'] = [f"{r[0]} | {r[1]}" for r in res]
-        
+    def update_combobox_autocomplete(self, widget, results):
+        values = [f'{code} | {name}' for code, name in results]
+        widget['values'] = values
         widget.tk.call('ttk::combobox::Unpost', widget._w)
-        
-        if not res:
-            if hasattr(widget, 'custom_popdown') and widget.custom_popdown:
-                widget.custom_popdown.destroy()
-                widget.custom_popdown = None
+        if not hasattr(widget, 'custom_popdown'):
+            widget.custom_popdown = None
+            self.bind_autocomplete(widget)
+        if not values:
+            self.close_autocomplete(widget)
             return
 
-        if not hasattr(widget, 'custom_popdown') or not widget.custom_popdown or not widget.custom_popdown.winfo_exists():
-            popdown = tk.Toplevel(widget)
-            popdown.wm_overrideredirect(True) # 隐藏外边框
-            popdown.wm_attributes("-topmost", True) # 强制悬浮在最顶层
-            widget.custom_popdown = popdown
-            
-            lb = tk.Listbox(popdown, font=self.custom_font, selectbackground="#405E57", selectforeground="white", relief="solid", borderwidth=1)
-            lb.pack(fill=tk.BOTH, expand=True)
-            widget.custom_listbox = lb
-            
-            def on_select(event=None):
-                """当用鼠标点击或按下回车选中某一项时"""
-                if not lb.curselection(): return
-                selected = lb.get(lb.curselection())
-                
-                widget.delete(0, tk.END)
-                widget.insert(0, selected)
-                
-                popdown.destroy()
-                widget.custom_popdown = None
-                
-                widget.event_generate("<<ComboboxSelected>>")
-                
-                widget.icursor(tk.END)
+        if widget.custom_popdown is None:
+            popup = tk.Toplevel(widget)
+            # Tk/Windows can place a mapped borderless transient at (0, 0).
+            popup.withdraw()
+            popup.wm_overrideredirect(True)
+            popup.transient(self)
+            popup.grid_rowconfigure(0, weight=1)
+            popup.grid_columnconfigure(0, weight=1)
+            listing = tk.Listbox(popup, font=self.custom_font, exportselection=False,
+                                 selectbackground='#5142A5', selectforeground='white', relief='solid', borderwidth=1)
+            listing.grid(row=0, column=0, sticky='nsew')
+            vertical = ttk.Scrollbar(popup, command=listing.yview)
+            horizontal = ttk.Scrollbar(popup, orient='horizontal', command=listing.xview)
+            listing.config(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
+            listing.bind('<ButtonRelease-1>', lambda event: self.choose_autocomplete(widget))
+            widget.custom_popdown = popup
+            widget.custom_listbox = listing
+            widget.autocomplete_scrollbars = vertical, horizontal
 
-            lb.bind("<ButtonRelease-1>", on_select)
-            
-            def on_key_press(event):
-                if not hasattr(widget, 'custom_popdown') or not widget.custom_popdown or not widget.custom_popdown.winfo_exists():
+        popup, listing = widget.custom_popdown, widget.custom_listbox
+        vertical, horizontal = widget.autocomplete_scrollbars
+        listing.delete(0, tk.END)
+        listing.insert(tk.END, *values)
+        listing.xview_moveto(0)
+        vertical.grid_remove()
+        horizontal.grid_remove()
+        self.update_idletasks()
+
+        font = tkfont.Font(root=self, font=listing.cget('font'))
+        left = self.winfo_rootx()
+        right = left + self.winfo_width()
+        top = self.winfo_rooty()
+        bottom = top + self.winfo_height()
+        anchor_x, anchor_y = widget.winfo_rootx(), widget.winfo_rooty()
+        below = anchor_y + widget.winfo_height()
+        row_height = font.metrics('linespace') + 3
+        rows = min(10, len(values))
+        text_width = max(font.measure(value) for value in values) + 16
+        width = min(right - left, max(widget.winfo_width(), text_width + vertical.winfo_reqwidth()))
+        if text_width + vertical.winfo_reqwidth() > width:
+            horizontal.grid(row=1, column=0, sticky='ew')
+        extra = horizontal.winfo_reqheight() if horizontal.winfo_manager() else 0
+        open_above = rows * row_height + extra > bottom - below and anchor_y - top > bottom - below
+        available = anchor_y - top if open_above else bottom - below
+        rows = max(1, min(rows, (available - extra - 4) // row_height))
+        if len(values) > rows:
+            vertical.grid(row=0, column=1, sticky='ns')
+        listing.config(height=rows)
+        popup.update_idletasks()
+        height = popup.winfo_reqheight()
+        x = max(left, min(anchor_x, right - width))
+        y = anchor_y - height if open_above else below
+        popup.geometry(f'{width}x{height}+{x}+{y}')
+        popup.deiconify()
+        popup.lift()
+
+    def close_autocomplete(self, widget):
+        popup = widget.custom_popdown
+        if popup is not None:
+            widget.custom_popdown = None
+            popup.destroy()
+
+    def choose_autocomplete(self, widget):
+        listing = widget.custom_listbox
+        selected = listing.curselection()
+        if selected:
+            widget.set(listing.get(selected[0]))
+            self.close_autocomplete(widget)
+            widget.icursor(tk.END)
+            widget.event_generate('<<ComboboxSelected>>')
+
+    def bind_autocomplete(self, widget):
+        def keypress(event):
+            if widget.custom_popdown is None:
+                return
+            listing = widget.custom_listbox
+            selected = listing.curselection()
+            if event.keysym == 'Escape':
+                self.close_autocomplete(widget)
+            elif event.keysym == 'Return':
+                if not selected:
+                    self.close_autocomplete(widget)
                     return
-                
-                current = lb.curselection()
-                if event.keysym == 'Down':
-                    next_idx = 0 if not current else min(current[0] + 1, lb.size() - 1)
-                    lb.selection_clear(0, tk.END)
-                    lb.selection_set(next_idx)
-                    lb.see(next_idx)
-                    return 'break' # 阻止按键输入到框内
-                elif event.keysym == 'Up':
-                    next_idx = lb.size() - 1 if not current else max(current[0] - 1, 0)
-                    lb.selection_clear(0, tk.END)
-                    lb.selection_set(next_idx)
-                    lb.see(next_idx)
-                    return 'break'
-                elif event.keysym == 'Return':
-                    if current:
-                        on_select()
-                        return 'break'
-                        
-            widget.bind("<Down>", on_key_press)
-            widget.bind("<Up>", on_key_press)
-            widget.bind("<Return>", on_key_press, add="+")
-            
-            def on_focus_out(e):
-                def check_focus():
-                    try:
-                        focus = widget.focus_get()
-                        if focus != widget and focus != lb:
-                            if widget.custom_popdown:
-                                widget.custom_popdown.destroy()
-                                widget.custom_popdown = None
-                    except: pass
-                widget.after(100, check_focus)
-                
-            widget.bind("<FocusOut>", on_focus_out)
+                self.choose_autocomplete(widget)
+            else:
+                step = 1 if event.keysym == 'Down' else -1
+                index = max(0, min(listing.size()-1, selected[0]+step)) if selected else (0 if step == 1 else listing.size()-1)
+                listing.selection_clear(0, tk.END)
+                listing.selection_set(index)
+                listing.see(index)
+            return 'break'
 
-        lb = widget.custom_listbox
-        lb.delete(0, tk.END)
-        for item in widget['values']:
-            lb.insert(tk.END, item)
-            
-        widget.update_idletasks() # 获取输入框坐标
-        x = widget.winfo_rootx()
-        y = widget.winfo_rooty() + widget.winfo_height()
-        width = widget.winfo_width()
-        
-        display_lines = min(len(res), 10)
-        lb.config(height=display_lines)
-        
-        widget.custom_popdown.update_idletasks()
-        req_height = widget.custom_popdown.winfo_reqheight()
-        
-        widget.custom_popdown.geometry(f"{width}x{req_height}+{x}+{y}")
+        def focus_out(event):
+            def dismiss():
+                popup = widget.custom_popdown
+                focus = self.focus_get()
+                if popup is not None and focus is not widget and (focus is None or focus.winfo_toplevel() is not popup):
+                    self.close_autocomplete(widget)
+            widget.after_idle(dismiss)
+
+        def mousepress(event):
+            if 'downarrow' in widget.identify(event.x, event.y) and widget['values'] and not widget.instate(['disabled']):
+                if widget.custom_popdown is not None:
+                    self.close_autocomplete(widget)
+                else:
+                    results = [value.split(' | ', 1) for value in widget['values']]
+                    self.update_combobox_autocomplete(widget, results)
+                    widget.focus_set()
+                return 'break'
+
+        # Handle selection before the entry's existing Return action.
+        bindtag = f'Autocomplete{widget}'
+        widget.bindtags((bindtag, *widget.bindtags()))
+        for key in ('Up', 'Down', 'Return', 'Escape'):
+            widget.bind_class(bindtag, f'<{key}>', keypress)
+        widget.bind_class(bindtag, '<ButtonPress-1>', mousepress)
+        widget.bind('<FocusOut>', focus_out, add='+')
+        widget.bind('<Unmap>', lambda event: self.close_autocomplete(widget), add='+')
+
+    def show_clipped_table_values(self, tree):
+        font = tkfont.Font(root=self, font=self.custom_font)
+        pending = tooltip = cell = None
+
+        def dismiss(event=None):
+            nonlocal pending, tooltip, cell
+            if pending is not None:
+                tree.after_cancel(pending)
+                pending = None
+            if tooltip is not None:
+                tooltip.destroy()
+                tooltip = None
+            cell = None
+
+        def hover(event):
+            nonlocal cell, pending
+            row = tree.identify_row(event.y)
+            column = tree.identify_column(event.x)
+            if (row, column) == cell:
+                return
+            dismiss()
+            if not row or not column or tree.identify_region(event.x, event.y) != 'cell':
+                return
+            bounds = tree.bbox(row, column)
+            if not bounds:
+                return
+            value = str(tree.set(row, column))
+            x, y, width, height = bounds
+            visible_width = min(x + width, tree.winfo_width()) - max(0, x)
+            if visible_width >= font.measure(value) + 10:
+                return
+            cell = row, column
+
+            def reveal():
+                nonlocal pending, tooltip
+                pending = None
+                if not tree.winfo_ismapped() or not tree.exists(row):
+                    return
+                owner = tree.winfo_toplevel()
+                tooltip = tk.Toplevel(tree)
+                tooltip.withdraw()
+                tooltip.wm_overrideredirect(True)
+                tooltip.transient(owner)
+                tk.Label(tooltip, text=value, font=self.custom_font, justify='left',
+                         wraplength=min(620, owner.winfo_width()-32), padx=10, pady=7,
+                         bg='#FFF8E7', fg='#202134', relief='solid', borderwidth=1).pack()
+                tooltip.update_idletasks()
+                tip_width, tip_height = tooltip.winfo_reqwidth(), tooltip.winfo_reqheight()
+                left, top = owner.winfo_rootx(), owner.winfo_rooty()
+                x_root = max(left, min(tree.winfo_rootx()+x, left+owner.winfo_width()-tip_width))
+                y_root = tree.winfo_rooty()+y+height
+                if y_root+tip_height > top+owner.winfo_height():
+                    y_root = tree.winfo_rooty()+y-tip_height
+                tooltip.geometry(f'+{x_root}+{max(top, y_root)}')
+                tooltip.deiconify()
+
+            pending = tree.after(350, reveal)
+
+        tree.bind('<Motion>', hover, add='+')
+        for sequence in ('<Leave>', '<Unmap>', '<MouseWheel>', '<ButtonPress>', '<Destroy>'):
+            tree.bind(sequence, dismiss, add='+')
 
     def fuzzy_search_product(self, event):
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
         term = self.manual_prod_entry.get().strip()
         if not term:
-            self.manual_prod_entry['values'] = []
-            self.manual_prod_entry.tk.call('ttk::combobox::Unpost', self.manual_prod_entry._w)
+            self.update_combobox_autocomplete(self.manual_prod_entry, [])
             return
             
         with self.db.get_conn() as conn:
@@ -470,7 +601,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(2, weight=1)
         
-        ttk.Label(parent, text="财务对账与发货", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        ttk.Label(parent, text="财务对账与发货", style="Title.TLabel", font=self.title_font).grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
         
         ctrl_frame = ttk.Frame(parent, style="Card.TFrame")
         ctrl_frame.grid(row=1, column=0, padx=20, sticky="ew")
@@ -536,6 +667,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_checkout.bind("<ButtonRelease-1>", self.on_tree_click)
         self.tree_checkout.bind("<Double-1>", self.show_order_detail)
         
+        self.show_clipped_table_values(self.tree_checkout)
         vsb_checkout = ttk.Scrollbar(grid_frame, orient="vertical", command=self.tree_checkout.yview)
         self.tree_checkout.configure(yscrollcommand=vsb_checkout.set)
         vsb_checkout.pack(side=tk.RIGHT, fill=tk.Y, pady=10)
@@ -545,10 +677,15 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         bottom_frame.grid(row=3, column=0, padx=20, pady=(0,12), sticky="ew")
         
         self.lbl_order_stats = ttk.Label(bottom_frame, text="📦 统计中...", font=(self.font_family, 13, "bold"), foreground="#405E57", background="#FFFFFF")
-        self.lbl_order_stats.pack(side=tk.LEFT, padx=(0, 20))
+        self.lbl_order_stats.pack(anchor=tk.W)
         
         self.lbl_total = ttk.Label(bottom_frame, text="应付总计：¥ 0.00", font=(self.font_family, 15, "bold"), foreground="#9F483D", background="#FFFFFF")
-        self.lbl_total.pack(side=tk.LEFT)
+        self.lbl_total.pack(anchor=tk.W)
+        def resize_totals(event):
+            for label in (self.lbl_order_stats, self.lbl_total):
+                label.configure(wraplength=max(100, event.width-8))
+
+        bottom_frame.bind('<Configure>', resize_totals)
         
         ttk.Button(action_frame, text="发货选中商品", style="Primary.TButton", command=self.do_checkout_selected).pack(side=tk.RIGHT, padx=(10, 0))
         ttk.Button(action_frame, text="全单发货", style="Primary.TButton", command=self.do_checkout).pack(side=tk.RIGHT, padx=10)
@@ -610,8 +747,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
         term = self.search_prod_entry.get().strip()
         if not term:
-            self.search_prod_entry['values'] = []
-            self.search_prod_entry.tk.call('ttk::combobox::Unpost', self.search_prod_entry._w)
+            self.update_combobox_autocomplete(self.search_prod_entry, [])
             return
             
         with self.db.get_conn() as conn:
@@ -657,7 +793,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             self.batch_cbox['values'] = batch_list
 
             query = '''
-                SELECT o.order_id, o.buyer_id, b.buyer_name, o.prod_name, o.price_cents / 100.0, o.create_time, o.batch_num 
+                SELECT o.order_id, o.buyer_id, b.buyer_name, o.prod_name, o.price_cents / 100.0, o.create_time, o.batch_num, o.price_cents < o.original_price_cents
                 FROM orders o
                 JOIN buyers b ON o.buyer_id = b.buyer_id
                 JOIN products p ON o.prod_id = p.prod_id
@@ -702,7 +838,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 price = f"{r[4]:.2f}" if r[4] is not None else "0.00"
                 batch_str = "未发货" if (r[6] == 0 or r[6] is None) else f"批次 {r[6]}"
                 
-                self.tree_checkout.insert("", "end", values=("☐", r[0], b_id, b_name, r[3], price, display_time(r[5]), batch_str))
+                self.tree_checkout.insert("", "end", values=("☐", r[0], b_id, b_name, r[3], price, display_time(r[5]), batch_str),
+                                          tags=('discounted',) if r[7] else ())
                 
         self.calculate_total()
         self.update_order_stats(buyer_term, prod_term, status, master_id)
@@ -759,7 +896,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
 
 
-    def _aggregate_receipt_data(self):
+    def _aggregate_receipt_data(self, *, mark_discounts=False):
         """公共核心：提取并合并同类项，计算总账单 (服务于图文与文本双模)"""
         items = self.tree_checkout.get_children()
         if not items: return None
@@ -797,6 +934,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         for item in items:
             row = self.tree_checkout.item(item, "values")
             prod_name = row[4]
+            if mark_discounts and 'discounted' in self.tree_checkout.item(item, 'tags'):
+                prod_name += '（折）'
             price = float(row[5])
             key = (prod_name, price)
             if key in receipt_data:
@@ -867,7 +1006,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         """模式 B：生成高级视觉网页小票 (保持上一版的最优排版)"""
         try:
             self.receipt_bill()
-            data = self._aggregate_receipt_data()
+            data = self._aggregate_receipt_data(mark_discounts=True)
         except ValueError as exc:
             messagebox.showwarning('无法生成对账单', str(exc), parent=self)
             return
@@ -1064,6 +1203,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_prod.heading("price", text="单价")
         self.tree_prod.column("price", width=60, anchor="center")
         
+        self.show_clipped_table_values(self.tree_prod)
         vsb_p = ttk.Scrollbar(tree_p_frame, orient="vertical", command=self.tree_prod.yview)
         self.tree_prod.configure(yscrollcommand=vsb_p.set)
         vsb_p.pack(side=tk.RIGHT, fill=tk.Y)
@@ -1141,6 +1281,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(bind_frame, text="🔄 撤销恢复", style="Secondary.TButton", command=rollback_buyer_name).grid(row=1, column=5, padx=5, sticky="w")
         ttk.Button(bind_frame, text="🗑️ 删除选中", style="Secondary.TButton", command=delete_buyer).grid(row=1, column=6, padx=(5, 0), sticky="w")
         
+        self.build_buyer_import(frame_buyer)
         tree_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
         tree_b_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
@@ -1155,19 +1296,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_buyer.heading("master", text="所属主编号")
         self.tree_buyer.column("master", width=80, anchor="center")
         
+        self.show_clipped_table_values(self.tree_buyer)
         vsb_b = ttk.Scrollbar(tree_b_frame, orient="vertical", command=self.tree_buyer.yview)
         self.tree_buyer.configure(yscrollcommand=vsb_b.set)
         vsb_b.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree_buyer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.build_buyer_import(frame_buyer)
-
     def fuzzy_search_data_product(self, event):
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
         term = self.search_prod_data_entry.get().strip()
         if not term:
-            self.search_prod_data_entry['values'] = []
-            self.search_prod_data_entry.tk.call('ttk::combobox::Unpost', self.search_prod_data_entry._w)
+            self.update_combobox_autocomplete(self.search_prod_data_entry, [])
             return
             
         with self.db.get_conn() as conn:
@@ -1187,7 +1326,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         target_id = raw_val.split('|')[0].strip() if '|' in raw_val else raw_val
         
         for item in self.tree_prod.get_children():
-            if self.tree_prod.item(item, "values")[1] == target_id:
+            if self.tree_prod.item(item, "values")[1].upper() == target_id.upper():
                 self.tree_prod.selection_set(item)
                 self.tree_prod.see(item)
                 return
@@ -1278,7 +1417,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(1, weight=1)
         
-        ttk.Label(parent, text="录入数据统计（按自然日）", style="Title.TLabel").grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
+        ttk.Label(parent, text="录入数据统计（按自然日）", style="Title.TLabel", font=self.title_font).grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
         
         ctrl_frame = ttk.Frame(parent, style="Card.TFrame")
         ctrl_frame.grid(row=1, column=0, padx=20, sticky="ew")
@@ -1467,6 +1606,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         tree.column("actual_time", width=160, anchor="center")
         tree.column("batch", width=80, anchor="center")
         
+        self.show_clipped_table_values(tree)
+        bottom_frame = tk.Frame(detail_win, bg="#F4F5F4")
+        bottom_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=15, pady=10)
+
         vsb = ttk.Scrollbar(detail_win, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=tk.RIGHT, fill=tk.Y, pady=10)
@@ -1500,12 +1643,13 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                     total_amt += price
                     tree.insert("", "end", values=(row[0], row[1], row[2], f"{price:.2f}", display_time(time_str), batch_str))
 
-        bottom_frame = tk.Frame(detail_win, bg="#F4F5F4")
-        bottom_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=15, pady=10)
         ttk.Label(bottom_frame, text=f"💰 【{date_str}】营业总计：¥ {total_amt:.2f}", font=(self.font_family, 16, "bold"), foreground="#D9001B").pack(side=tk.RIGHT)
     
     def on_tab_changed(self, event):
         """Tab 切换时自动拉取最新数据库数据"""
+        active = event.widget.index('current')
+        for index, button in enumerate(self.navigation_buttons):
+            button.state(['selected' if index == active else '!selected'])
         tab = event.widget.tab("current")["text"]
         if "结算" in tab:
             self.load_checkout_data()
@@ -1519,7 +1663,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     def build_buyer_import(self, parent):
         bar = ttk.Frame(parent)
-        bar.pack(fill=tk.X, padx=10, pady=8)
+        bar.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=8)
         ttk.Button(bar, text="新增客户 / 粘贴客户", command=lambda: self.import_records("customers")).pack(side=tk.LEFT)
         ttk.Button(bar, text="导入客户Excel", command=lambda: self.import_excel("customers")).pack(side=tk.LEFT, padx=5)
         ttk.Button(bar, text="导入商品Excel", command=lambda: self.import_excel("products")).pack(side=tk.LEFT)
@@ -1599,6 +1743,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.sync_ui.start('退出')
 
     def destroy(self):
+        for field in ('_startup_job', '_status_job', '_initial_backup_job', '_backup_job'):
+            job = getattr(self, field, None)
+            if job:
+                self.after_cancel(job)
         if hasattr(self, 'speech'):
             self.speech.close()
         super().destroy()

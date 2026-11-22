@@ -6,5 +6,5 @@ if not exist .rebuild-venv\Scripts\python.exe (
   pause
   exit /b 1
 )
-.rebuild-venv\Scripts\python.exe -m rebuild.windows.preview
+.rebuild-venv\Scripts\python.exe -m rebuild.windows.preview %*
 pause
