@@ -1,5 +1,13 @@
 # 旧版体验重构（测试版）
 
+## Windows 正式发版
+
+发新版时，更新 `rebuild/version.py`，执行 `rebuild\windows\build.cmd`，待全量测试和打包自检通过后，将源码提交及 `v<版本号>` 标签推送到 GitHub。把用户可见的改动和验证结果写在发版提交正文中。Windows ZIP 和 SHA256 生成在 `releases/`，安装包完整解压后从 `Launch-Production.cmd` 启动。
+
+未上线改动使用 `rebuild\windows\preview.cmd` 离线体验。预览版构建通过后只生成本地 EXE，不生成正式安装包。
+
+以下为重构阶段的历史说明。
+
 独立于旧程序及上一版desktop。保留旧版四页工作流，改为客户预录、纯编号扫码、只记录录入时间、本地运行、Cloudflare顺序接力同步。
 
 当前已接入隔离Cloudflare测试环境；不是正式生产版本，不能直接用于真实双机业务。云端只有人工模拟资料。

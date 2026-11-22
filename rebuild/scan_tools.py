@@ -59,6 +59,7 @@ class ScanTools:
 
     def cancel_pair(self, announce=True):
         self.current_product = self.current_buyer = None
+        self._logged_product = None
         self.pending_second = None
         self.discount = None
         self.lbl_ctx_product.config(text='当前商品：未选择')
@@ -187,8 +188,15 @@ class ScanTools:
             order = self.db.add_order(buyer[0], product[0], price, reason)
             self.undo_stack.append(order)
             self.last_entry_pair = pair
-            self.log_sys([('成功  客户 ', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue'),
-                          ('  ·  ', 'color_black'), (product[1], 'color_green'), (f'  ¥{price/100:.2f}', 'color_black')])
+            self.log_sys(
+                [('成功  客户 ', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue'),
+                 ('  ·  ', 'color_black'), (product[1], 'color_green'), (f'  ¥{price/100:.2f}', 'color_black')],
+                details=(
+                    [('👤 客户：', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue')],
+                    [('🏷️ 商品：', 'color_black'), (product[1], 'color_green')],
+                ),
+                completed_product=product[0],
+            )
             self.lbl_sys_msg.config(text='已录入')
             if deal and not deal['continuous']:
                 self.discount = None

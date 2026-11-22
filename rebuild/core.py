@@ -88,6 +88,14 @@ class DatabaseManager(BusinessRules):
             conn.execute('''CREATE TABLE IF NOT EXISTS entry_audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, order_id INTEGER NOT NULL,
                 payload TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
+            for name, columns in (
+                ('buyers_by_master', 'buyers(master_id)'),
+                ('orders_by_buyer_batch', 'orders(buyer_id, batch_num)'),
+                ('orders_by_product', 'orders(prod_id)'),
+                ('products_by_code_nocase', 'products(prod_id COLLATE NOCASE)'),
+                ('buyer_history_by_buyer', 'buyer_history_log(buyer_id)'),
+            ):
+                conn.execute(f'CREATE INDEX IF NOT EXISTS {name} ON {columns}')
             for table in ("products", "buyers", "orders", "buyer_history_log", "entry_audit"):
                 for action in ("INSERT", "UPDATE", "DELETE"):
                     conn.execute(f'''CREATE TRIGGER IF NOT EXISTS dirty_{table}_{action}
@@ -97,6 +105,21 @@ class DatabaseManager(BusinessRules):
     def get_product(self, code):
         with self.get_conn() as conn:
             return conn.execute("SELECT prod_id,prod_name,price,create_time FROM products WHERE prod_id=? COLLATE NOCASE", (str(code).strip(),)).fetchone()
+
+    def search_products(self, term, *, numeric_sort=True):
+        term = term.strip()
+        if not term:
+            return []
+        order = ', CAST(prod_id AS INTEGER), prod_id' if numeric_sort else ''
+        with self.get_conn() as conn:
+            return conn.execute(
+                f"""SELECT prod_id, prod_name FROM products
+                    WHERE prod_id LIKE ? COLLATE NOCASE OR prod_name LIKE ? COLLATE NOCASE
+                    ORDER BY (prod_id = ? COLLATE NOCASE) DESC,
+                             (prod_id LIKE ? COLLATE NOCASE) DESC{order}
+                    LIMIT 15""",
+                (f'%{term}%', f'%{term}%', term, f'{term}%'),
+            ).fetchall()
 
     def get_buyer(self, code):
         with self.get_conn() as conn:
@@ -131,6 +154,7 @@ class DatabaseManager(BusinessRules):
 
     def add_order(self, buyer_id, prod_id, deal_cents=None, reason=""):
         with self.get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if not conn.execute("SELECT 1 FROM buyers WHERE buyer_id=?", (buyer_id,)).fetchone():
                 raise ValueError("客户未建档，请先录入客户编号和名称")
             product = conn.execute("SELECT prod_name,price,prod_id FROM products WHERE prod_id=? COLLATE NOCASE", (str(prod_id).strip(),)).fetchone()

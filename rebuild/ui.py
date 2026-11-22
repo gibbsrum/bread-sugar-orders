@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, font as tkfont
 import sqlite3, datetime, os, csv, re, webbrowser, tempfile, platform, subprocess, html
+from collections import Counter
 from pathlib import Path
 from decimal import Decimal
 from .core import DatabaseManager, cents
@@ -17,7 +18,7 @@ from .backup_ui import BackupUI
 from .backup_service import BackupService
 from .import_xlsx import parse_paste
 
-VERSION = "1.8.0-preview.6"
+from .version import VERSION
 
 
 class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
@@ -35,6 +36,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.pending_second = None
         self.last_entry_pair = None
         self.undo_stack = []
+        self.log_groups = []
         from .sync_ui import SyncUI
         self.sync_ui = SyncUI(self, connection)
         self._disabled_widgets = {}
@@ -288,6 +290,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         
         large_font = (self.font_family, 15, "bold") # 放大字号用于突出最新一条
         self.log_text.tag_configure("highlight", font=large_font)
+        for index, background in enumerate(('#EDEDFC', '#E8F4EF', '#FFF1DF')):
+            self.log_text.tag_configure(f'entry_group_{index}', background=background)
         self.log_text.tag_configure("color_red", foreground="#D9001B")   # 首次录入新买家：红色
         self.log_text.tag_configure("color_blue", foreground="#405E57")  # 老买家：蓝色
         self.log_text.tag_configure("color_green", foreground="#008A00") # 商品及成功订单：绿色
@@ -487,20 +491,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     def fuzzy_search_product(self, event):
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
-        term = self.manual_prod_entry.get().strip()
-        if not term:
-            self.update_combobox_autocomplete(self.manual_prod_entry, [])
-            return
-            
-        with self.db.get_conn() as conn:
-            query = """
-                SELECT prod_id, prod_name FROM products 
-                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
-                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC, CAST(prod_id AS INTEGER) ASC, prod_id ASC LIMIT 15
-            """
-            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
-            
-        self.update_combobox_autocomplete(self.manual_prod_entry, res)
+        entry = self.manual_prod_entry
+        self.update_combobox_autocomplete(entry, self.db.search_products(entry.get()))
+
 
     def fuzzy_search_buyer(self, event):
         if event.keysym in ('Up','Down','Left','Right','Return','Escape'):return
@@ -546,11 +539,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.current_product = product
         self.lbl_ctx_product.config(text=f"当前锁定商品：{product[1]} (¥{product[2]})")
         
-        self.log_sys([
-            ("🏷️ 锁定商品：", "color_black"),
-            (f"{product[1]}", "color_green")
-        ])
-        
+        self.log_sys([('🏷️ 锁定商品：', 'color_black'), (product[1], 'color_green')],
+                     pending_product=product[0])
+
         self.speak_text(f"商品 {product[1]}")
         
     def handle_buyer_scan(self, buyer_id):
@@ -567,35 +558,51 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             return
         if self.pending_second and self.pending_second != (buyer_id, self.current_product[0] if self.current_product else None):
             self.pending_second = None
-        self.log_sys([("👤 客户：", "color_black"),
-                      (f"[{buyer[0]}] {buyer[1]}", "color_blue")])
         self.speak_text(f"买家 {' '.join(buyer[0])} {buyer[1]}")
-        self.create_order_record(buyer, self.current_product)
-
+        if not self.create_order_record(buyer, self.current_product):
+            self.log_sys([('👤 客户：', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue')])
 
     def create_order_record(self, buyer, product):
         return self.commit_entry(buyer, product)
 
+    def log_sys(self, content, *, details=(), pending_product=None, completed_product=None):
+        stamp = datetime.datetime.now(BEIJING).strftime('%H:%M:%S')
+        log = self.log_text
+        log.config(state=tk.NORMAL)
+        try:
+            log.tag_remove('highlight', '1.0', tk.END)
+            if completed_product is not None:
+                if getattr(self, '_logged_product', None) == completed_product:
+                    pending = log.tag_ranges('pending_product')
+                    if pending:
+                        log.delete(*pending)
+                log.tag_remove('pending_product', '1.0', tk.END)
+                if len(self.log_groups) == 3:
+                    group = self.log_groups.pop(0)
+                    log.tag_remove(group, '1.0', tk.END)
+                else:
+                    group = f'entry_group_{len(self.log_groups)}'
+                self.log_groups.append(group)
 
-    def log_sys(self, content):
-        """【终极升级】：富文本分段渲染引擎 (支持代码级语法高亮)"""
-        now_str = datetime.datetime.now(BEIJING).strftime("%H:%M:%S")
-        self.log_text.config(state=tk.NORMAL)
-        
-        self.log_text.tag_remove("highlight", "1.0", tk.END)
-        
-        if self.log_text.index("end-1c") != "1.0":
-            self.log_text.insert("1.0", "\n")
-            
-        self.log_text.insert("1.0", f"[{now_str}] ", ("color_black", "highlight"))
-        
-        if isinstance(content, str):
-            self.log_text.insert("1.end", content, ("color_black", "highlight"))
-        else:
-            for text, color_tag in content:
-                self.log_text.insert("1.end", text, (color_tag, "highlight"))
-                
-        self.log_text.config(state=tk.DISABLED)
+            if pending_product is not None:
+                self._logged_product = pending_product
+                log.tag_remove('pending_product', '1.0', tk.END)
+
+            lines = (content, *details)
+            log.insert('1.0', '\n' * len(lines))
+            for number, line in enumerate(lines, 1):
+                tags = ('highlight',) if number == 1 else ()
+                segments = [(line, 'color_black')] if isinstance(line, str) else line
+                log.insert(f'{number}.end', f'[{stamp}] ', ('color_black', *tags))
+                for text, color in segments:
+                    log.insert(f'{number}.end', text, (color, *tags))
+            index = f'{len(lines)+1}.0'
+            if completed_product is not None:
+                log.tag_add(group, '1.0', index)
+            if pending_product is not None:
+                log.tag_add('pending_product', '1.0', index)
+        finally:
+            log.config(state=tk.DISABLED)
 
     def build_checkout_tab(self, parent):
         parent.columnconfigure(0, weight=1)
@@ -745,19 +752,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def fuzzy_search_prod_checkout(self, event):
         """结算台：商品检索引擎的实时联想"""
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
-        term = self.search_prod_entry.get().strip()
-        if not term:
-            self.update_combobox_autocomplete(self.search_prod_entry, [])
-            return
-            
-        with self.db.get_conn() as conn:
-            query = """
-                SELECT prod_id, prod_name FROM products 
-                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
-                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC LIMIT 15
-            """
-            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
-        self.update_combobox_autocomplete(self.search_prod_entry, res)
+        entry = self.search_prod_entry
+        self.update_combobox_autocomplete(entry, self.db.search_products(entry.get(), numeric_sort=False))
+
 
     def load_checkout_data(self):
         """核心大脑：支持买家、商品双向交叉检索与智能状态感知"""
@@ -792,44 +789,46 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 self.batch_cbox.set("未发货")
             self.batch_cbox['values'] = batch_list
 
-            query = '''
-                SELECT o.order_id, o.buyer_id, b.buyer_name, o.prod_name, o.price_cents / 100.0, o.create_time, o.batch_num, o.price_cents < o.original_price_cents
-                FROM orders o
-                JOIN buyers b ON o.buyer_id = b.buyer_id
-                JOIN products p ON o.prod_id = p.prod_id
-                WHERE 1=1
-            '''
+            conditions = []
             params = []
-            
             if master_id:
-                query += " AND b.master_id = ?"
+                conditions.append('b.master_id = ?')
                 params.append(master_id)
             elif buyer_term:
-                query += " AND (b.buyer_id = ? OR UPPER(b.buyer_name) LIKE UPPER(?))"
-                params.extend([buyer_term, f"%{buyer_term}%"])
-                
+                conditions.append('(b.buyer_id = ? OR b.buyer_name LIKE ? COLLATE NOCASE)')
+                params.extend((buyer_term, f'%{buyer_term}%'))
             if prod_term:
-                if self.db.get_product(prod_term):
-                    query += " AND p.prod_id=? COLLATE NOCASE";params.append(prod_term)
+                if conn.execute('SELECT 1 FROM products WHERE prod_id=? COLLATE NOCASE', (prod_term,)).fetchone():
+                    conditions.append('o.prod_id = ? COLLATE NOCASE')
+                    params.append(prod_term)
                 else:
-                    query += " AND (UPPER(p.prod_name) LIKE UPPER(?) OR UPPER(o.prod_name) LIKE UPPER(?))"
-                    params.extend([f"%{prod_term}%",f"%{prod_term}%"])
-                
-            if status == "未发货": query += " AND o.batch_num = 0"
-            elif status == "已发货": query += " AND o.batch_num > 0"
-            elif status.startswith("批次"):
-                try:
-                    b_num = int(status.replace("批次 ", ""))
-                    query += " AND o.batch_num = ?"
-                    params.append(b_num)
-                except: pass
+                    conditions.append('(p.prod_name LIKE ? COLLATE NOCASE OR o.prod_name LIKE ? COLLATE NOCASE)')
+                    params.extend((f'%{prod_term}%', f'%{prod_term}%'))
 
-            query += " ORDER BY o.order_id DESC"
-            res = cursor.execute(query, params).fetchall()
-            
-            for item in self.tree_checkout.get_children():
-                self.tree_checkout.delete(item)
-                
+            source = """FROM orders o
+                JOIN buyers b ON o.buyer_id = b.buyer_id
+                JOIN products p ON o.prod_id = p.prod_id"""
+            context_filter = ' AND '.join(conditions) or '1=1'
+            unshipped, shipped = conn.execute(
+                f'SELECT COUNT(*) FILTER (WHERE o.batch_num=0), COUNT(*) FILTER (WHERE o.batch_num>0) '
+                f'{source} WHERE {context_filter}', params
+            ).fetchone()
+            row_filter = context_filter
+            if status == '未发货':
+                row_filter += ' AND o.batch_num=0'
+            elif status == '已发货':
+                row_filter += ' AND o.batch_num>0'
+            elif status.startswith('批次 '):
+                row_filter += ' AND o.batch_num=?'
+                params.append(int(status.removeprefix('批次 ')))
+
+            res = conn.execute(
+                f"""SELECT o.order_id, o.buyer_id, b.buyer_name, o.prod_name,
+                           o.price_cents / 100.0, o.create_time, o.batch_num,
+                           o.price_cents < o.original_price_cents
+                    {source} WHERE {row_filter} ORDER BY o.order_id DESC""", params
+            ).fetchall()
+            self.tree_checkout.delete(*self.tree_checkout.get_children())
             self.tree_checkout.heading("check", text="☐ 全选") # 数据刷新时重置表头状态
                 
             for r in res:
@@ -842,48 +841,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                                           tags=('discounted',) if r[7] else ())
                 
         self.calculate_total()
-        self.update_order_stats(buyer_term, prod_term, status, master_id)
-        
-    def update_order_stats(self, buyer_term, prod_term, status, master_id=None):
-        """结算台专属：双向上下文动态感知数量统计算法"""
-        with self.db.get_conn() as conn:
-            cursor = conn.cursor()
-            
-            cond = "1=1"
-            params = []
-            if master_id:
-                cond += " AND b.master_id = ?"
-                params.append(master_id)
-            elif buyer_term:
-                cond += " AND (b.buyer_id = ? OR UPPER(b.buyer_name) LIKE UPPER(?))"
-                params.extend([buyer_term, f"%{buyer_term}%"])
-                
-            if prod_term:
-                if self.db.get_product(prod_term):
-                    cond += " AND p.prod_id=? COLLATE NOCASE";params.append(prod_term)
-                else:
-                    cond += " AND (UPPER(p.prod_name) LIKE UPPER(?) OR UPPER(o.prod_name) LIKE UPPER(?))"
-                    params.extend([f"%{prod_term}%",f"%{prod_term}%"])
-                
-            q_unshipped = f"SELECT COUNT(1) FROM orders o JOIN buyers b ON o.buyer_id = b.buyer_id JOIN products p ON o.prod_id = p.prod_id WHERE {cond} AND o.batch_num = 0"
-            unshipped = cursor.execute(q_unshipped, params).fetchone()[0]
-            
-            q_shipped = f"SELECT COUNT(1) FROM orders o JOIN buyers b ON o.buyer_id = b.buyer_id JOIN products p ON o.prod_id = p.prod_id WHERE {cond} AND o.batch_num > 0"
-            shipped = cursor.execute(q_shipped, params).fetchone()[0]
-            
-            ctx_name = "全局"
-            if buyer_term and prod_term: ctx_name = "当前指定交集"
-            elif buyer_term: ctx_name = "当前买家"
-            elif prod_term: ctx_name = "当前商品"
-            
-            if status == "未发货":
-                self.lbl_order_stats.config(text=f"📦 {ctx_name}未发货: {unshipped} 件")
-            elif status == "全部":
-                self.lbl_order_stats.config(text=f"📦 {ctx_name}总计 ➔ 未发货: {unshipped} 件 | 累计已发货: {shipped} 件")
-            else: # 包含了“已发货”以及特定“批次号”
-                self.lbl_order_stats.config(text=f"📦 {ctx_name}累计已发货: {shipped} 件")
+        self.update_order_stats(buyer_term, prod_term, status, unshipped, shipped)
 
-
+    def update_order_stats(self, buyer_term, prod_term, status, unshipped, shipped):
+        context = '当前指定交集' if buyer_term and prod_term else '当前买家' if buyer_term else '当前商品' if prod_term else '全局'
+        if status == '未发货':
+            summary = f'{context}未发货: {unshipped} 件'
+        elif status == '全部':
+            summary = f'{context}总计 ➔ 未发货: {unshipped} 件 | 累计已发货: {shipped} 件'
+        else:
+            summary = f'{context}累计已发货: {shipped} 件'
+        self.lbl_order_stats.config(text=f'📦 {summary}')
 
     def calculate_total(self):
         try:
@@ -896,56 +864,42 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
 
 
-    def _aggregate_receipt_data(self, *, mark_discounts=False):
+    def _aggregate_receipt_data(self, *, mark_discounts=False, require_customer=False):
         """公共核心：提取并合并同类项，计算总账单 (服务于图文与文本双模)"""
         items = self.tree_checkout.get_children()
-        if not items: return None
-        
-        raw_term = self.search_entry.get().strip()
-        term = raw_term.split('|')[0].strip() if '|' in raw_term else raw_term
-        buyer_name_display = "散客/全部订单"
-        
-        if term:
+        if not items:
+            if require_customer:
+                raise ValueError('当前没有可导出的商品')
+            return None
+
+        rows = [self.tree_checkout.item(item, 'values') for item in items]
+        buyer_name_display = '散客/全部订单'
+        term = self.search_entry.get().strip()
+        if term or require_customer:
             with self.db.get_conn() as conn:
-                cursor = conn.cursor()
-                res = cursor.execute('''
-                    SELECT b_master.buyer_name 
-                    FROM buyers b
-                    JOIN buyers b_master ON b.master_id = b_master.buyer_id
-                    WHERE b.buyer_id = ?
-                ''', (term,)).fetchone()
-                
-                if not res:
-                    res = cursor.execute('''
-                        SELECT b_master.buyer_name 
-                        FROM buyers b
-                        JOIN buyers b_master ON b.master_id = b_master.buyer_id
-                        WHERE UPPER(b.buyer_name) LIKE UPPER(?) LIMIT 1
-                    ''', (f"%{term}%",)).fetchone()
-                    
-                buyer_name_display = res[0] if res else raw_term.split('|')[-1].strip()
+                master = self.db.resolve_group(term, conn)
+                members = dict(conn.execute('SELECT buyer_id, buyer_name FROM buyers WHERE master_id=?', (master,)))
+                if require_customer and any(str(row[2]) not in members for row in rows):
+                    raise ValueError('列表包含其他客户，请重新筛选后生成对账单')
+                buyer_name_display = members[master]
 
-        from .core import cents
-        prepay = cents(self.prepay_var.get() or '0') / 100
-
+        prepay_cents = cents(self.prepay_var.get() or '0')
         receipt_data = {}
-        total_price = 0.0
-
-        for item in items:
-            row = self.tree_checkout.item(item, "values")
-            prod_name = row[4]
+        total_cents = 0
+        for item, values in zip(items, rows):
+            product = values[4]
             if mark_discounts and 'discounted' in self.tree_checkout.item(item, 'tags'):
-                prod_name += '（折）'
-            price = float(row[5])
-            key = (prod_name, price)
-            if key in receipt_data:
-                receipt_data[key]['qty'] += 1
-                receipt_data[key]['subtotal'] += price
-            else:
-                receipt_data[key] = {'qty': 1, 'price': price, 'subtotal': price}
-            total_price += price
+                product += '（折）'
+            price_cents = cents(values[5])
+            key = product, price_cents / 100
+            entry = receipt_data.setdefault(key, {'qty': 0, 'price': key[1], 'subtotal': 0})
+            entry['qty'] += 1
+            total_cents += price_cents
 
-        final_pay = total_price - prepay
+        for (_, price), entry in receipt_data.items():
+            entry['subtotal'] = cents(price) * entry['qty'] / 100
+        prepay, total_price = prepay_cents / 100, total_cents / 100
+        final_pay = (total_cents - prepay_cents) / 100
         now_str = datetime.datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M")
         
         return buyer_name_display, prepay, total_price, final_pay, now_str, receipt_data
@@ -953,8 +907,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def preview_receipt_text(self):
         """模式 A：生成可直接复制的纯文本小票"""
         try:
-            self.receipt_bill()
-            data = self._aggregate_receipt_data()
+            data = self._aggregate_receipt_data(require_customer=True)
         except ValueError as exc:
             messagebox.showwarning('无法生成对账单', str(exc), parent=self)
             return
@@ -1005,8 +958,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def preview_receipt_html(self):
         """模式 B：生成高级视觉网页小票 (保持上一版的最优排版)"""
         try:
-            self.receipt_bill()
-            data = self._aggregate_receipt_data(mark_discounts=True)
+            data = self._aggregate_receipt_data(mark_discounts=True, require_customer=True)
         except ValueError as exc:
             messagebox.showwarning('无法生成对账单', str(exc), parent=self)
             return
@@ -1200,6 +1152,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_prod.heading("name", text="商品名称")
         self.tree_prod.column("name", anchor="w")
         
+        self.product_context_menu = tk.Menu(self.tree_prod, tearoff=False)
+        self.product_context_menu.add_command(label='复制')
+        self.tree_prod.bind('<Button-3>', self.product_copy_menu)
         self.tree_prod.heading("price", text="单价")
         self.tree_prod.column("price", width=60, anchor="center")
         
@@ -1302,22 +1257,31 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         vsb_b.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree_buyer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+    def product_copy_menu(self, event):
+        tree = self.tree_prod
+        row = tree.identify_row(event.y)
+        column = tree.identify_column(event.x)
+        if not row or tree.identify_region(event.x, event.y) != 'cell' or column not in ('#2', '#3'):
+            return
+        value_index, label = (1, '复制商品编号') if column == '#2' else (2, '复制商品名称')
+        value = tree.item(row, 'values')[value_index]
+
+        def copy():
+            self.clipboard_clear()
+            self.clipboard_append(value)
+
+        menu = self.product_context_menu
+        menu.entryconfigure(0, label=label, command=copy)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
     def fuzzy_search_data_product(self, event):
         if event.keysym in ('Up', 'Down', 'Left', 'Right', 'Return', 'Escape'): return
-        term = self.search_prod_data_entry.get().strip()
-        if not term:
-            self.update_combobox_autocomplete(self.search_prod_data_entry, [])
-            return
-            
-        with self.db.get_conn() as conn:
-            query = """
-                SELECT prod_id, prod_name FROM products 
-                WHERE UPPER(prod_id) LIKE UPPER(?) OR UPPER(prod_name) LIKE UPPER(?) 
-                ORDER BY (prod_id = ? COLLATE NOCASE) DESC, (UPPER(prod_id) LIKE UPPER(?)) DESC, CAST(prod_id AS INTEGER) ASC, prod_id ASC LIMIT 15
-            """
-            res = conn.execute(query, (f"%{term}%", f"%{term}%", term, f"{term}%")).fetchall()
-            
-        self.update_combobox_autocomplete(self.search_prod_data_entry, res)
+        entry = self.search_prod_data_entry
+        self.update_combobox_autocomplete(entry, self.db.search_products(entry.get()))
+
 
     def locate_data_product(self, event=None):
         """自动在表格中选中并滚动跳转到目标商品"""
@@ -1398,14 +1362,25 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.load_buyers()
 
     def load_buyers(self):
-        for item in self.tree_buyer.get_children(): self.tree_buyer.delete(item)
+        self.tree_buyer.delete(*self.tree_buyer.get_children())
         
         order_dir = "DESC" if getattr(self, 'buyer_sort_desc', True) else "ASC"
         
         with self.db.get_conn() as conn:
             query = f"SELECT buyer_id,buyer_name,master_id FROM buyers ORDER BY CAST(buyer_id AS INTEGER) {order_dir}, buyer_id {order_dir}"
-            for row in conn.execute(query):
-                self.tree_buyer.insert("", "end", values=row)
+            rows = conn.execute(query).fetchall()
+        groups = Counter(row[2] for row in rows)
+        backgrounds = self.preferences.assign_buyer_group_backgrounds(
+            master for master, count in groups.items() if count > 1
+        )
+        for row in rows:
+            master = row[2]
+            if groups[master] < 2:
+                self.tree_buyer.insert('', 'end', values=row)
+                continue
+            tag = f'linked_{master}'
+            self.tree_buyer.tag_configure(tag, background=backgrounds[master])
+            self.tree_buyer.insert('', 'end', values=row, tags=(tag,))
     
 
 

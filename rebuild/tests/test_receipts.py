@@ -10,6 +10,14 @@ from test_ui import UITests as UIHarness
 class ReceiptTests(TestCase):
     setUp = UIHarness.setUp
 
+    def test_receipt_rejects_rows_from_previous_customer_filter(self):
+        self.app.db.add_order('001', 'A1')
+        self.app.search_entry.set('001')
+        self.app.load_checkout_data()
+        self.app.search_entry.set('002')
+        with self.assertRaisesRegex(ValueError, '重新筛选'):
+            self.app.receipt_bill()
+
     def test_legacy_html_receipt(self):
         self.app.db.save_product('A1', '商品 <完整名称>', '12.35')
         self.app.db.add_order('001', 'A1')

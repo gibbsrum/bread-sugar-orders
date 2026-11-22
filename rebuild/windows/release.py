@@ -4,6 +4,8 @@ import json
 import zipfile
 from pathlib import Path
 
+from rebuild.version import VERSION
+
 ROOT=Path(__file__).resolve().parents[2]
 
 def main():
@@ -11,6 +13,8 @@ def main():
     parser.add_argument('--dist', type=Path, default=ROOT/'rebuild-dist')
     parser.add_argument('--report', type=Path, default=ROOT/'rebuild-build/self-test.json')
     args = parser.parse_args()
+    if '-' in VERSION:
+        parser.error(f'预览版 v{VERSION} 请使用离线测试入口，不生成正式发布包')
     folder = args.dist/'BreadSugarRebuild'
     with (folder/'BreadSugarRebuild.exe').open('rb') as executable:
         if executable.read(2) != b'MZ':
@@ -21,10 +25,10 @@ def main():
     manifest={p.relative_to(folder).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     (folder/'files-sha256.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
     out=ROOT/'releases';out.mkdir(exist_ok=True)
-    archive=out/'BreadSugarRebuild-Production-v1.7.0-Windows-x64.zip'
+    archive=out/f'BreadSugarRebuild-Production-v{VERSION}-Windows-x64.zip'
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
         z.writestr('Launch-Production.cmd', '@echo off\r\nstart "" "%~dp0BreadSugarRebuild\\BreadSugarRebuild.exe"\r\n')
-        z.writestr('VERSION.txt', '1.7.0\n')
+        z.writestr('VERSION.txt', f'{VERSION}\n')
         z.writestr('BreadSugarRebuild/production.mode', 'production\n')
         for p in sorted(folder.rglob('*')):
             if p.is_file():z.write(p,Path(folder.name)/p.relative_to(folder))

@@ -17,14 +17,22 @@ $Python = Join-Path $Root '.rebuild-venv\Scripts\python.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 & $Python -m unittest discover -s rebuild/tests -v
 if ($LASTEXITCODE -ne 0) { throw 'Source tests failed.' }
-& $Python -m PyInstaller --noconfirm --clean --distpath rebuild-dist --workpath rebuild-build rebuild/windows/Rebuild.spec
+$Version = & $Python -c 'from rebuild.version import VERSION; print(VERSION)'
+if ($LASTEXITCODE -ne 0) { throw 'Could not determine build version.' }
+$Dist = Join-Path $Root "rebuild-dist-v$Version"
+$Work = Join-Path $Root "rebuild-build-v$Version"
+& $Python -m PyInstaller --noconfirm --clean --distpath $Dist --workpath $Work rebuild/windows/Rebuild.spec
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-$Exe = Join-Path $Root 'rebuild-dist\BreadSugarRebuild\BreadSugarRebuild.exe'
-$Report = Join-Path $Root 'rebuild-build\self-test.json'
+$Exe = Join-Path $Dist 'BreadSugarRebuild\BreadSugarRebuild.exe'
+$Report = Join-Path $Work 'self-test.json'
 $Process = Start-Process -FilePath $Exe -ArgumentList @('--self-test','--output',('"'+$Report+'"')) -Wait -PassThru
 if ($Process.ExitCode -ne 0) { throw 'Packaged self-test failed. Read rebuild-build\self-test.json.' }
 $Result = Get-Content -Raw -Encoding UTF8 $Report | ConvertFrom-Json
 if (-not $Result.ok) { throw 'Packaged self-test did not pass.' }
-& $Python -m rebuild.windows.release
+if ($Version -like '*-*') {
+    Write-Host "PASS: preview v$Version built and verified; no production package created."
+    exit 0
+}
+& $Python -m rebuild.windows.release --dist $Dist --report $Report
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
-Write-Host 'PASS: releases\BreadSugarRebuild-Production-v1.7.0-Windows-x64.zip'
+Write-Host "PASS: releases\BreadSugarRebuild-Production-v$Version-Windows-x64.zip"
