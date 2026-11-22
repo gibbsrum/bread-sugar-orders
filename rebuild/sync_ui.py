@@ -59,6 +59,8 @@ class SyncUI:
             deliver(success, result_value)
         def deliver(success, result_value):
             result = result_value
+            self.app.runtime_log.write(f'{context}同步', success,
+                                       '离线预览，仅本地处理' if self.app.local_demo else '')
             self.busy = False
             self.progress.destroy()
             self.progress = None

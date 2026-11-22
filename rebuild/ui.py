@@ -11,6 +11,7 @@ from .import_xlsx import normalize
 from .sync import SyncGate
 from .scan_tools import ScanTools
 from .receipt_tools import ReceiptTools
+from .runtime_log import RuntimeLog, show_runtime_log
 from .help_ui import build_help_page
 from .preferences import Preferences
 from .speech import Speech
@@ -30,7 +31,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.db = DatabaseManager(db_path)
         self.preferences = Preferences(Path(db_path).parent / 'preferences.json')
         self.speech = Speech()
-        self.backup_service = BackupService(self.db, Path(db_path).parent/'backup-state.json')
+        self.runtime_log = RuntimeLog(Path(db_path).parent / 'runtime-log.sqlite3')
+        self.runtime_log.write('启动程序')
+        self.backup_service = BackupService(self.db, Path(db_path).parent/'backup-state.json', self.runtime_log)
         self._backup_job = None
         self.discount = None
         self.session_discount = None
@@ -93,6 +96,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Label(toolbar, text='店铺一', style='Brand.TLabel', font=(self.font_family, 14, 'bold')).pack(side=tk.LEFT)
         ttk.Label(toolbar, text='订单管理', style='Muted.Card.TLabel').pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text='本地备份', command=self.backup_panel).pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Button(toolbar, text='运行日志', command=lambda: show_runtime_log(self)).pack(side=tk.RIGHT, padx=(0, 8))
         ttk.Button(toolbar, text='同步数据', style='Primary.TButton',
                    command=lambda: self.sync_alert('手动')).pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -131,7 +135,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             label, color, background = "数据已同步", "#067647", "#ECFDF3"
         backup=self.backup_service.state
         backup_text='本地备份异常，请点本地备份核查' if backup['error'] else ('本地备份中' if self.backup_service.busy else '本地备份：'+display_time(backup['last_success'], '尚未备份'))
-        self.lbl_backup_status.config(text=backup_text, foreground='#B42318' if backup['error'] else '#5E6077')
+        if not backup['error'] and backup['retention_error']:
+            backup_text = '备份清理异常，请点本地备份核查'
+        self.lbl_backup_status.config(text=backup_text, foreground='#B42318' if backup['error'] or backup['retention_error'] else '#5E6077')
         version_time = display_time(state['data_version_time'], '暂无记录')
         cloud_time = display_time(state['cloud_version_time'], '暂无已确认时间')
         self.lbl_data_version.config(text=f'本机数据库版本时间：{version_time}')
@@ -1699,8 +1705,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         try:
             changed, unchanged = self.db.import_records(rows, kind)
         except Exception as exc:
+            self.runtime_log.write('批量导入', False)
             messagebox.showerror('整批未导入', str(exc), parent=self)
             return False
+        self.runtime_log.write('批量导入', summary=f'新增或更新 {changed} 条，未变化 {unchanged} 条')
         self.load_buyers(); self.load_products()
         messagebox.showinfo('导入完成', f'新增或更新 {changed} 条，未变化 {unchanged} 条', parent=self)
         return True
@@ -1747,6 +1755,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.sync_ui.start('退出')
 
     def destroy(self):
+        if hasattr(self, 'runtime_log'):
+            self.runtime_log.write('退出程序')
         for field in ('_startup_job', '_status_job', '_initial_backup_job', '_backup_job'):
             job = getattr(self, field, None)
             if job:
