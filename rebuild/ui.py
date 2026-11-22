@@ -11,6 +11,7 @@ from .import_xlsx import normalize
 from .sync import SyncGate
 from .scan_tools import ScanTools
 from .receipt_tools import ReceiptTools
+from .help_ui import build_help_page
 from .preferences import Preferences
 from .speech import Speech
 from .business_ui import BusinessUI
@@ -212,6 +213,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.build_stats_tab(self.tab_stats)
         self.notebook.add(self.tab_stats, text="统计看板")
         
+        help_tab = ttk.Frame(self.notebook, style='Card.TFrame')
+        build_help_page(help_tab, self.font_family, self.custom_font)
+        self.notebook.add(help_tab, text='使用说明')
+
         self.navigation_buttons = []
         for index in range(self.notebook.index('end')):
             button = ttk.Button(navigation, text=self.notebook.tab(index, 'text'), style='Nav.TButton',
@@ -670,6 +675,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         
         columns = ("check", "order_id", "buyer_id", "buyer", "product", "price", "time", "batch")
         self.tree_checkout = ttk.Treeview(grid_frame, columns=columns, show="headings", selectmode="extended")
+        self.checkout_check_anchor = None
         
         self.tree_checkout.heading("check", text="☐ 全选", command=self.toggle_all_checks)
         self.tree_checkout.heading("order_id", text="系统流水号")
@@ -690,6 +696,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_checkout.column("batch", width=80, anchor="center")
         
         self.tree_checkout.bind("<ButtonRelease-1>", self.on_tree_click)
+        self.tree_checkout.bind("<Shift-Button-1>", self.checkbox_shift_press)
         self.tree_checkout.bind("<Double-1>", self.show_order_detail)
         
         self.show_clipped_table_values(self.tree_checkout)
@@ -719,18 +726,40 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(action_frame, text="恢复移除", command=self.restore_removed_dialog).pack(side=tk.LEFT)
         ttk.Button(action_frame, text="文字对账单", style="Secondary.TButton", command=self.preview_receipt_text).pack(side=tk.RIGHT, padx=10)
 
+    def checkout_checkbox_at(self, event):
+        tree = self.tree_checkout
+        if tree.identify_region(event.x, event.y) == 'cell' and tree.identify_column(event.x) == '#1':
+            return tree.identify_row(event.y)
+        return ''
+
+    def checkbox_shift_press(self, event):
+        if self.checkout_checkbox_at(event):
+            return 'break'
+
     def on_tree_click(self, event):
-        """处理表格点击事件，模拟勾选框穿透交互"""
-        region = self.tree_checkout.identify_region(event.x, event.y)
-        if region == "cell":
-            col = self.tree_checkout.identify_column(event.x)
-            if col == "#1": # 仅拦截第一列(check列)的点击
-                item = self.tree_checkout.identify_row(event.y)
-                vals = list(self.tree_checkout.item(item, "values"))
-                if vals[7] == "未发货":
-                    vals[0] = "☑" if vals[0] == "☐" else "☐"
-                    self.tree_checkout.item(item, values=vals)
-                    self.check_header_status()
+        item = self.checkout_checkbox_at(event)
+        if not item:
+            return
+        tree = self.tree_checkout
+        values = list(tree.item(item, 'values'))
+        anchor = self.checkout_check_anchor
+        shift = bool(event.state & 0x0001)
+        if shift and anchor and tree.exists(anchor):
+            rows = tree.get_children()
+            start, end = sorted((rows.index(anchor), rows.index(item)))
+            target = '☐' if values[0] == '☑' else '☑'
+            for row in rows[start:end + 1]:
+                current = list(tree.item(row, 'values'))
+                if current[7] == '未发货' and current[0] != target:
+                    current[0] = target
+                    tree.item(row, values=current)
+        elif values[7] == '未发货':
+            values[0] = '☑' if shift or values[0] == '☐' else '☐'
+            tree.item(item, values=values)
+            self.checkout_check_anchor = item
+        else:
+            return
+        self.check_header_status()
 
     def check_header_status(self):
         """联动网关：动态更新表头全选UI状态"""
@@ -747,6 +776,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     def toggle_all_checks(self):
         """全选/全不选宏指令"""
+        self.checkout_check_anchor = None
         current_text = self.tree_checkout.heading("check")["text"]
         target_status = "☑" if "☐" in current_text else "☐"
         
@@ -847,6 +877,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                     {source} WHERE {row_filter} ORDER BY o.order_id DESC""", params
             ).fetchall()
             self.tree_checkout.delete(*self.tree_checkout.get_children())
+            self.checkout_check_anchor = None
             self.tree_checkout.heading("check", text="☐ 全选") # 数据刷新时重置表头状态
                 
             for r in res:
@@ -1408,164 +1439,144 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     
     def build_stats_tab(self, parent):
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(1, weight=1)
-        
-        ttk.Label(parent, text="录入数据统计（按自然日）", style="Title.TLabel", font=self.title_font).grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
-        
-        ctrl_frame = ttk.Frame(parent, style="Card.TFrame")
-        ctrl_frame.grid(row=1, column=0, padx=20, sticky="ew")
-        
-        ttk.Label(ctrl_frame, text="开始日期 (YYYY-MM-DD):", background="#FFFFFF").pack(side=tk.LEFT, padx=(0, 5))
-        self.stat_start_date = tk.StringVar()
-        ent_start = ttk.Entry(ctrl_frame, textvariable=self.stat_start_date, width=12, font=self.custom_font)
-        ent_start.pack(side=tk.LEFT, padx=5)
-        
-        ttk.Label(ctrl_frame, text="结束日期:", background="#FFFFFF").pack(side=tk.LEFT, padx=(15, 5))
-        self.stat_end_date = tk.StringVar()
-        ent_end = ttk.Entry(ctrl_frame, textvariable=self.stat_end_date, width=12, font=self.custom_font)
-        ent_end.pack(side=tk.LEFT, padx=5)
-        
-        today = datetime.datetime.now(BEIJING)
-        self.stat_start_date.set((today - datetime.timedelta(days=7)).strftime("%Y-%m-%d"))
-        self.stat_end_date.set(today.strftime("%Y-%m-%d"))
-        
-        ttk.Button(ctrl_frame, text="📊 生成可视化报表", style="Primary.TButton", command=self.generate_stats_chart).pack(side=tk.LEFT, padx=20)
-        
-        self.chart_canvas = tk.Canvas(parent, bg="#FFFFFF", highlightthickness=1, highlightbackground="#E7EBE8")
-        self.chart_canvas.grid(row=2, column=0, padx=20, pady=20, sticky="nsew")
         parent.rowconfigure(2, weight=1)
+        header = ttk.Frame(parent, style='Card.TFrame')
+        header.grid(row=0, column=0, sticky='ew', padx=22, pady=(16, 10))
+        ttk.Label(header, text='录入数据统计', style='Title.TLabel', font=self.title_font).pack(side=tk.LEFT)
+        filters = ttk.Frame(header, style='Card.TFrame')
+        filters.pack(side=tk.RIGHT)
+        today = datetime.datetime.now(BEIJING).date()
+        self.stat_start_date = tk.StringVar(value=str(today - datetime.timedelta(days=7)))
+        self.stat_end_date = tk.StringVar(value=str(today))
+        for label, variable in (('开始日期', self.stat_start_date), ('结束日期', self.stat_end_date)):
+            ttk.Label(filters, text=label).pack(side=tk.LEFT, padx=(10, 5))
+            entry = ttk.Entry(filters, textvariable=variable, width=12)
+            entry.pack(side=tk.LEFT)
+            entry.bind('<Return>', lambda event: self.generate_stats_chart())
+        ttk.Button(filters, text='更新统计', style='Primary.TButton',
+                   command=self.generate_stats_chart).pack(side=tk.LEFT, padx=(10, 0))
+
+        cards = tk.Frame(parent, bg='#FFFFFF')
+        cards.grid(row=1, column=0, sticky='ew', padx=16, pady=(0, 8))
+        self.stat_cards = {}
+        for index, (key, label) in enumerate((('sales', '成交金额'), ('count', '录入件数'), ('peak', '单日峰值'))):
+            cards.columnconfigure(index, weight=1, uniform='metrics')
+            card = tk.Frame(cards, background='#F3F1FC', padx=14, pady=7)
+            card.grid(row=0, column=index, sticky='ew', padx=6)
+            tk.Label(card, text=label, bg='#F3F1FC', fg='#5E6077', font=self.custom_font).pack(anchor='w')
+            metric = tk.Label(card, text='—', bg='#F3F1FC', fg='#362877', font=(self.font_family, 17, 'bold'))
+            metric.pack(anchor='w')
+            self.stat_cards[key] = metric
+
+        chart = ttk.Frame(parent, style='Card.TFrame')
+        chart.grid(row=2, column=0, padx=22, pady=(0, 10), sticky='nsew')
+        chart.columnconfigure(0, weight=1)
+        chart.rowconfigure(1, weight=1)
+        legend = ttk.Frame(chart, style='Card.TFrame')
+        legend.grid(row=0, column=0, sticky='ew', pady=(2, 4))
+        ttk.Label(legend, text='每日成交趋势', font=(self.font_family, 12, 'bold')).pack(side=tk.LEFT)
+        ttk.Label(legend, text='● 成交金额', foreground='#5142A5').pack(side=tk.LEFT, padx=(14, 10))
+        ttk.Label(legend, text='● 有效日增长（单日成交 > ¥200）', foreground='#14725D').pack(side=tk.LEFT)
+        self.stat_hover = tk.StringVar(value='点击日期柱查看当天明细')
+        ttk.Label(chart, textvariable=self.stat_hover, style='Muted.Card.TLabel').grid(row=3, column=0, sticky='w')
+        self.chart_canvas = tk.Canvas(chart, bg='#FFFFFF', highlightthickness=1, highlightbackground='#DCDDEC')
+        self.chart_canvas.grid(row=1, column=0, sticky='nsew')
+        scrollbar = ttk.Scrollbar(chart, orient='horizontal', command=self.chart_canvas.xview)
+        scrollbar.grid(row=2, column=0, sticky='ew')
+        self.chart_canvas.configure(xscrollcommand=scrollbar.set)
+        self._stats_chart_data = None
+        self.chart_canvas.bind('<Configure>', self.resize_stats_chart)
+        self.chart_canvas.tag_bind('bar', '<Button-1>', self.on_bar_click)
+
+    def resize_stats_chart(self, event):
+        if self._stats_chart_data is not None:
+            self._draw_native_canvas_chart(*self._stats_chart_data)
 
     def generate_stats_chart(self):
-        """按录入自然日绘制金额与有效日增长图"""
-        start_str = self.stat_start_date.get().strip()
-        end_str = self.stat_end_date.get().strip()
-        
         try:
-            start_date = datetime.datetime.strptime(start_str, "%Y-%m-%d").date()
-            end_date = datetime.datetime.strptime(end_str, "%Y-%m-%d").date()
+            start = datetime.date.fromisoformat(self.stat_start_date.get().strip())
+            end = datetime.date.fromisoformat(self.stat_end_date.get().strip())
+            if start > end:
+                raise ValueError
         except ValueError:
-            messagebox.showwarning("格式错误", "日期格式不正确，请使用 YYYY-MM-DD！")
+            messagebox.showwarning('日期错误', '请输入有效的起止日期，例如 2026-11-22。开始日期不能晚于结束日期。', parent=self)
             return
 
-        daily_data = {}
-        curr_date = start_date
-        while curr_date <= end_date:
-            daily_data[curr_date.strftime("%Y-%m-%d")] = 0.0
-            curr_date += datetime.timedelta(days=1)
-
+        days = [start + datetime.timedelta(days=offset) for offset in range((end - start).days + 1)]
+        daily = dict.fromkeys(days, 0)
+        count = 0
         with self.db.get_conn() as conn:
-            query = '''
-                SELECT o.create_time, o.price_cents / 100.0 
-                FROM orders o 
-                JOIN products p ON o.prod_id = p.prod_id
-            '''
-            for row in conn.execute(query):
-                time_str = row[0]
-                if not time_str: continue
-                
+            for stamp, price in conn.execute('SELECT create_time, price_cents FROM orders'):
+                if not stamp:
+                    continue
                 try:
-                    dt = beijing_time(time_str)
+                    day = beijing_time(stamp).date()
                 except ValueError:
                     continue
-                
-                business_date = dt.date()
-                b_date_str = business_date.strftime("%Y-%m-%d")
-                
-                if b_date_str in daily_data:
-                    daily_data[b_date_str] += float(row[1])
-
-        sorted_dates = sorted(list(daily_data.keys()))
-        amounts = [daily_data[d] for d in sorted_dates]
-        
-        rates = [None] * len(amounts) # 初始化空数组，None 代表不画折线
-        last_valid_amt = None
-        
-        for i, amt in enumerate(amounts):
-            if amt > 200: # 设定有效业务日阈值
-                if last_valid_amt is None:
-                    rates[i] = 0.0  # 画面中的第一个有效点，基准为 0%
-                else:
-                    rates[i] = (amt - last_valid_amt) / last_valid_amt * 100.0
-                last_valid_amt = amt
-            else:
-                rates[i] = None  # 标记为无效点，画图时将直接跳过
-
-        self._draw_native_canvas_chart(sorted_dates, amounts, rates)
+                if day in daily:
+                    daily[day] += price
+                    count += 1
+        amounts = [daily[day] / 100 for day in days]
+        rates = []
+        previous = None
+        for value in amounts:
+            rates.append(None if value <= 200 else 0.0 if previous is None else (value - previous) / previous * 100)
+            if value > 200:
+                previous = value
+        self.stat_cards['sales'].config(text=f'¥{sum(daily.values())/100:,.2f}')
+        self.stat_cards['count'].config(text=f'{count:,} 件')
+        self.stat_cards['peak'].config(text=f'¥{max(amounts):,.2f}')
+        self._stats_chart_data = ([day.isoformat() for day in days], amounts, rates)
+        self.chart_canvas.xview_moveto(0)
+        self._draw_native_canvas_chart(*self._stats_chart_data)
 
     def _draw_native_canvas_chart(self, dates, amounts, rates):
-        """原生 Canvas 渲染引擎，杜绝第三方依赖 (支持噪点过滤与跨越连线)"""
-        self.chart_canvas.delete("all")
-        self.chart_canvas.update_idletasks()
-        
-        c_width = self.chart_canvas.winfo_width()
-        c_height = self.chart_canvas.winfo_height()
-        if c_width < 100: c_width = 800
-        if c_height < 100: c_height = 400
-        
-        pad_left, pad_right, pad_bottom, pad_top = 80, 80, 60, 60
-        plot_width = c_width - pad_left - pad_right
-        plot_height = c_height - pad_top - pad_bottom
-        
-        if not dates: return
+        chart = self.chart_canvas
+        chart.delete('all')
+        height = max(chart.winfo_height(), 150)
+        left, top, right, bottom = 80, 22, 65, height - 33
+        width = max(chart.winfo_width(), left + right + 57 * len(dates))
+        chart.configure(scrollregion=(0, 0, width, height))
+        span = max(1, bottom - top)
+        max_amount = max(amounts) or 100
+        extent = max((abs(rate) for rate in rates if rate is not None), default=0) or 100
+        step = (width - left - right) / len(dates)
 
-        for i in range(5):
-            y = pad_top + i * (plot_height / 4)
-            self.chart_canvas.create_line(pad_left, y, c_width - pad_right, y, fill="#E7EBE8", dash=(4, 4))
-            
-        self.chart_canvas.create_line(pad_left, c_height - pad_bottom, c_width - pad_right, c_height - pad_bottom, width=2, fill="#333333")
-        
-        max_amt = max(amounts) if amounts and max(amounts) > 0 else 100
-        
-        valid_rates = [abs(r) for r in rates if r is not None]
-        max_rate_abs = max(valid_rates) if valid_rates and max(valid_rates) > 0 else 100
-        
-        x_step = plot_width / len(dates)
-        bar_width = min(x_step * 0.5, 60)
-        
-        points_line = []
-        
-        for i, (date_str, amt, rate) in enumerate(zip(dates, amounts, rates)):
-            x_center = pad_left + i * x_step + x_step / 2
-            
-            bar_h = (amt / max_amt) * plot_height
-            y_top = c_height - pad_bottom - bar_h
-            
-            self.chart_canvas.create_rectangle(
-                x_center - bar_width/2, y_top, x_center + bar_width/2, c_height - pad_bottom,
-                fill="#4CA2FF", outline="#405E57", tags=("bar", date_str)
-            )
-            
-            self.chart_canvas.create_text(x_center, y_top - 10, text=f"¥{amt:.0f}", font=(self.font_family, 10, "bold"), fill="#333333")
-            
-            short_date = date_str[5:]
-            self.chart_canvas.create_text(x_center, c_height - pad_bottom + 20, text=short_date, font=(self.font_family, 10), fill="#666666")
-            
+        has_growth = any(rate is not None for rate in rates)
+        for index in range(5):
+            fraction = index / 4
+            y = bottom - fraction * span
+            chart.create_line(left, y, width-right, y, fill='#E8E7F1')
+            chart.create_text(left-9, y, text=f'{fraction*max_amount:,.0f}', anchor='e', fill='#5E6077')
+            if has_growth:
+                chart.create_text(width-right+8, y, text=f'{(fraction*2-1)*extent:+.0f}%', anchor='w', fill='#14725D')
+
+        points = []
+        for index, (date, amount, rate) in enumerate(zip(dates, amounts, rates)):
+            x = left + (index + 0.5) * step
+            half_bar = min(28, step * 0.28)
+            y = bottom - max(2, amount / max_amount * span)
+            bar = chart.create_rectangle(x-half_bar, y, x+half_bar, bottom,
+                                         fill='#7464CD', outline='', tags=('bar', date))
+            chart.create_text(x, bottom+17, text=date[5:], fill='#5E6077')
             if rate is not None:
-                y_rate = pad_top + plot_height / 2 - (rate / max_rate_abs) * (plot_height / 2.5)
-                points_line.append((x_center, y_rate, rate)) # 将有效的坐标压入队列
-                
-                color_rate = "#D9001B" if rate >= 0 else "#008A00"
-                sign = "+" if rate > 0 else ""
-                self.chart_canvas.create_text(x_center, y_rate - 15, text=f"{sign}{rate:.1f}%", font=(self.font_family, 10, "bold"), fill=color_rate)
-                self.chart_canvas.create_oval(x_center - 4, y_rate - 4, x_center + 4, y_rate + 4, fill="#FFFFFF", outline=color_rate, width=2)
+                points.append((x, bottom - (rate / extent + 1) * span / 2))
+            summary = f'{date} · 成交 ¥{amount:,.2f}'
+            if rate is not None:
+                summary += f' · 有效日增长 {rate:+.1f}%'
+            chart.tag_bind(bar, '<Enter>', lambda event, bar=bar, text=summary: (
+                chart.itemconfigure(bar, fill='#5142A5'), chart.configure(cursor='hand2'), self.stat_hover.set(text)
+            ))
+            chart.tag_bind(bar, '<Leave>', lambda event, bar=bar: (
+                chart.itemconfigure(bar, fill='#7464CD'), chart.configure(cursor=''),
+                self.stat_hover.set('点击日期柱查看当天明细')
+            ))
+        if len(points) > 1:
+            chart.create_line(*(coordinate for point in points for coordinate in point),
+                              fill='#14725D', width=2, state='disabled')
+        for x, y in points:
+            chart.create_oval(x-3, y-3, x+3, y+3, fill='#14725D', outline='', state='disabled')
 
-        for i in range(len(points_line) - 1):
-            x1, y1, r1 = points_line[i]
-            x2, y2, r2 = points_line[i+1]
-            color = "#D9001B" if r2 >= 0 else "#008A00"
-            self.chart_canvas.create_line(x1, y1, x2, y2, fill=color, width=2)
-
-        self.chart_canvas.create_rectangle(pad_left, pad_top - 40, pad_left + 15, pad_top - 25, fill="#4CA2FF")
-        self.chart_canvas.create_text(pad_left + 25, pad_top - 32, text="营业额 (元)", anchor="w", font=(self.font_family, 10))
-        
-        self.chart_canvas.create_line(pad_left + 100, pad_top - 32, pad_left + 130, pad_top - 32, fill="#D9001B", width=2)
-        self.chart_canvas.create_oval(pad_left + 111, pad_top - 36, pad_left + 119, pad_top - 28, fill="#FFF", outline="#D9001B", width=2)
-        self.chart_canvas.create_text(pad_left + 140, pad_top - 32, text="环比增长率 (>¥200核算)", anchor="w", font=(self.font_family, 10))
-
-        self.chart_canvas.tag_bind("bar", "<Enter>", lambda e: self.chart_canvas.config(cursor="hand2"))
-        self.chart_canvas.tag_bind("bar", "<Leave>", lambda e: self.chart_canvas.config(cursor=""))
-        self.chart_canvas.tag_bind("bar", "<Button-1>", self.on_bar_click)
-    
     def on_bar_click(self, event):
         """侦听图表点击事件，提取被点击柱子的日期"""
         item = self.chart_canvas.find_withtag("current")

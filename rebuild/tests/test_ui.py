@@ -117,6 +117,49 @@ class UITests(unittest.TestCase):
         self.assertEqual(row[0], '☑')
         self.assertEqual(row[7], '未发货')
 
+    def test_shift_range_checks_only_unshipped_in_display_order(self):
+        order_ids = [self.app.db.add_order('001', 'A1') for _ in range(5)]
+        with self.app.db.get_conn() as conn:
+            conn.execute('UPDATE orders SET batch_num=1 WHERE order_id=?', (order_ids[2],))
+        self.app.deiconify()
+        self.app.notebook.select(1)
+        self.app.search_entry.set('001')
+        self.app.batch_cbox.set('全部')
+        self.app.load_checkout_data()
+        self.app.update()
+        tree = self.app.tree_checkout
+
+        def click(row, shift=False):
+            tree.see(row)
+            self.app.update()
+            x, y, _, _ = tree.bbox(row, 'check')
+            for event in ('<ButtonPress-1>', '<ButtonRelease-1>'):
+                tree.event_generate(event, x=x+5, y=y+5, state=1 if shift else 0)
+            self.app.update()
+
+        def checked():
+            return [row for row in tree.get_children() if tree.set(row, 'check') == '☑']
+
+        rows = tree.get_children()
+        click(rows[0])
+        selected = tree.selection()
+        click(rows[3], shift=True)
+        self.assertEqual(checked(), [rows[0], rows[1], rows[3]])
+        self.assertEqual(tree.selection(), selected)
+        click(rows[3], shift=True)
+        self.assertEqual(checked(), [])
+        self.assertEqual(tree.heading('check', 'text'), '☐ 全选')
+        click(rows[4])
+        click(rows[0], shift=True)
+        self.assertEqual(checked(), [rows[0], rows[1], rows[3], rows[4]])
+        self.assertEqual(tree.heading('check', 'text'), '☑ 全选')
+        click(rows[1])
+        self.assertEqual(checked(), [rows[0], rows[3], rows[4]])
+        self.app.load_checkout_data()
+        rows = tree.get_children()
+        click(rows[3], shift=True)
+        self.assertEqual(checked(), [rows[3]])
+
     def test_start_and_close_use_explicit_sync_gate(self):
         self.app.local_demo = False
         with patch.object(self.app.sync_ui, 'start') as start:
