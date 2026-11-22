@@ -1,7 +1,6 @@
 """安装包自检只使用临时人工资料，不访问云端、不调用凭据库。"""
 import argparse
 import json
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -38,14 +37,6 @@ def main():
             db.add_order('001','TESTA1',820,'测试折扣')
             verify_bundle(create_bundle(db,folder/'backups'))
             report['checks'].append('database and readable backup')
-            bill={'state':'issued','created_at':'2026-11-20T00:00:00+08:00','snapshot':{'label':'人工测试客户','items':[{'product_code':'TESTA1','product_name':'完整名称测试','unit_price_cents':820,'quantity':1}],'total_cents':820,'starting_cents':0}}
-            request=folder/'request.json';request.write_text(json.dumps(bill,ensure_ascii=False),encoding='utf-8')
-            command=[str(Path(sys.executable).with_name('BreadSugarReceipt.exe'))] if getattr(sys,'frozen',False) else [sys.executable,'-m','rebuild.receipt_worker']
-            options={'creationflags':0x08000000} if sys.platform=='win32' else {}
-            subprocess.run(command+['--request',str(request),'--out',str(folder)],check=True,timeout=60,**options)
-            assert (folder/'page-1.png').stat().st_size>1000
-            assert (folder/'page-1.bmp').stat().st_size>1000
-            report['checks'].append('separate receipt executable PNG and BMP')
         report['ok']=True
     except Exception as exc:
         report['error']=str(exc)

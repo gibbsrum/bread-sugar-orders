@@ -1,7 +1,7 @@
 """高频录入交互：可见可改快捷键、折扣、独立重复确认、撤销。"""
 import tkinter as tk
 from tkinter import ttk, messagebox
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from .core import cents
 from .preferences import LABELS, validate_keys
 
@@ -59,12 +59,69 @@ class ScanTools:
         self.pending_second = None
         self.discount = None
         self.lbl_ctx_product.config(text='当前商品：未选择')
-        self.discount_var.set('标准价格')
+        self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
         self.lbl_sys_msg.config(text='待配对内容已取消' if announce else '')
         if announce: self.speak_text('已取消')
         self.scan_entry.focus_set()
 
+    def session_discount_dialog(self):
+        dialog = tk.Toplevel(self)
+        dialog.title('全场折扣')
+        dialog.transient(self)
+        dialog.grab_set()
+        ttk.Label(dialog, text='输入折数，例如 8 表示按原价的 80% 成交。关机或退出程序后自动清除。', wraplength=370).pack(padx=18, pady=12)
+        entry = ttk.Entry(dialog, width=14)
+        entry.pack()
+        if self.session_discount is not None:
+            entry.insert(0, format(self.session_discount.normalize(), 'f'))
+        error = ttk.Label(dialog, foreground='#B42318')
+        error.pack(pady=6)
+
+        def apply():
+            try:
+                self.set_session_discount(entry.get())
+            except ValueError as exc:
+                error.config(text=str(exc))
+                return
+            dialog.destroy()
+            self.scan_entry.focus_set()
+
+        def clear():
+            self.set_session_discount(None)
+            dialog.destroy()
+            self.scan_entry.focus_set()
+
+        buttons = ttk.Frame(dialog)
+        buttons.pack(padx=18, pady=(0, 12))
+        ttk.Button(buttons, text='启用全场折扣', command=apply).pack(side=tk.LEFT, padx=4)
+        ttk.Button(buttons, text='清除全场折扣', command=clear).pack(side=tk.LEFT, padx=4)
+        entry.bind('<Return>', lambda event: apply())
+        entry.focus_set()
+
+    def set_session_discount(self, value):
+        if value is None:
+            self.session_discount = None
+            self.session_discount_banner.pack_forget()
+        else:
+            try:
+                rate = Decimal(value.strip())
+            except InvalidOperation:
+                raise ValueError('请输入大于 0、低于 10 的折数') from None
+            if not rate.is_finite() or not 0 < rate < 10 or rate.as_tuple().exponent < -2:
+                raise ValueError('请输入大于 0、低于 10 的折数，最多两位小数')
+            self.session_discount = rate
+            self.discount = None
+            self.discount_var.set('单品折扣未启用')
+            self.session_discount_banner.config(text=f'全场折扣已开启 · {rate.normalize():f} 折 · 所有新录入按此折扣成交')
+            self.session_discount_banner.pack(fill=tk.X, before=self.discount_label)
+        if value is None:
+            self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
+        self.pending_second = None
+
     def discount_dialog(self):
+        if self.session_discount is not None:
+            self.lbl_sys_msg.config(text='全场折扣已开启，关闭后可设置单品折扣')
+            return
         if not self.current_product:
             self.lbl_sys_msg.config(text='请先扫描需要折扣的商品')
             self.speak_text('请先扫描商品')
@@ -120,7 +177,11 @@ class ScanTools:
             product = self.db.get_product(product[0])
             deal = self.discount if self.discount and self.discount['product'] == product[0] else None
             price = deal['cents'] if deal else cents(product[2])
-            order = self.db.add_order(buyer[0], product[0], price, deal['reason'] if deal else '')
+            reason = deal['reason'] if deal else ''
+            if self.session_discount is not None:
+                price = int((Decimal(cents(product[2])) * self.session_discount / 10).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+                reason = f'全场折扣 {self.session_discount.normalize():f} 折'
+            order = self.db.add_order(buyer[0], product[0], price, reason)
             self.undo_stack.append(order)
             self.last_entry_pair = pair
             self.log_sys([('成功  客户 ', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue'),
@@ -128,11 +189,11 @@ class ScanTools:
             self.lbl_sys_msg.config(text='已录入')
             if deal and not deal['continuous']:
                 self.discount = None
-                self.discount_var.set('标准价格')
+                self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
             if not self.keep_prod_var.get():
                 self.current_product = None
                 self.discount = None
-                self.discount_var.set('标准价格')
+                self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
                 self.lbl_ctx_product.config(text='当前商品：未选择')
             return True
         except Exception as exc:

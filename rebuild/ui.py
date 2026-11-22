@@ -28,13 +28,14 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.backup_service = BackupService(self.db, Path(db_path).parent/'backup-state.json')
         self._backup_job = None
         self.discount = None
+        self.session_discount = None
         self.pending_second = None
         self.last_entry_pair = None
         self.undo_stack = []
         from .sync_ui import SyncUI
         self.sync_ui = SyncUI(self, connection)
         self._disabled_widgets = {}
-        self.title("店铺一 · 订单管理 v1.6.2")
+        self.title("店铺一 · 订单管理 v1.7.0")
         if platform.system() == "Windows":
             self.iconbitmap(default=str(Path(__file__).with_name("windows") / "bread.ico"))
         self.geometry("1240x840")
@@ -211,13 +212,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.mode_label = ttk.Label(tools, textvariable=self.mode_var, font=(self.font_family, 12, 'bold'), foreground='#405E57', background='#EDF3EF', padding=6)
         self.mode_label.pack(anchor='w')
         actions = ttk.Frame(tools, style='Card.TFrame'); actions.pack(fill=tk.X, pady=5)
+        ttk.Button(actions, text='全场折扣', command=self.session_discount_dialog).pack(side=tk.LEFT, padx=(0,6))
         ttk.Button(actions, text='快速折扣', command=self.discount_dialog).pack(side=tk.LEFT, padx=(0,6))
         ttk.Button(actions, text='确认再录一件', command=self.confirm_second).pack(side=tk.LEFT, padx=6)
         ttk.Button(actions, text='撤销最近录入', command=self.undo_recent).pack(side=tk.LEFT, padx=6)
         ttk.Button(actions, text='取消待配对', command=self.cancel_pair).pack(side=tk.LEFT, padx=6)
         ttk.Button(actions, text='快捷键与语音', command=self.action_settings).pack(side=tk.RIGHT)
+        self.session_discount_banner = tk.Label(tools, bg='#FEE4E2', fg='#B42318',
+                                                font=(self.font_family, 12, 'bold'), padx=8, pady=5)
         self.discount_var = tk.StringVar(value='标准价格')
-        ttk.Label(tools, textvariable=self.discount_var, foreground='#9A6700', background='white').pack(anchor='w')
+        self.discount_label = ttk.Label(tools, textvariable=self.discount_var, foreground='#9A6700', background='white')
+        self.discount_label.pack(anchor='w')
         self.shortcuts_var = tk.StringVar()
         ttk.Label(tools, textvariable=self.shortcuts_var, background='white', foreground='#65716C', wraplength=1100).pack(anchor='w', pady=5)
 
@@ -497,7 +502,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         prepay_entry = ttk.Entry(ctrl_frame, textvariable=self.prepay_var, width=8, justify="right")
         prepay_entry.pack(side=tk.LEFT)
         self.prepay_var.trace_add("write", lambda *args: self.calculate_total())
-        prepay_entry.bind("<Return>", lambda e: self.preview_receipt_images())
+        prepay_entry.bind("<Return>", lambda e: self.preview_receipt_html())
         
         action_frame = ttk.Frame(parent, style="Card.TFrame")
         action_frame.grid(row=4, column=0, padx=20, pady=(0, 15), sticky="ew")
@@ -548,7 +553,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(action_frame, text="发货选中商品", style="Primary.TButton", command=self.do_checkout_selected).pack(side=tk.RIGHT, padx=(10, 0))
         ttk.Button(action_frame, text="全单发货", style="Primary.TButton", command=self.do_checkout).pack(side=tk.RIGHT, padx=10)
         
-        ttk.Button(action_frame, text="图片对账单", style="Primary.TButton", command=self.preview_receipt_images).pack(side=tk.RIGHT)
+        ttk.Button(action_frame, text="图文对账单（网页）", style="Primary.TButton", command=self.preview_receipt_html).pack(side=tk.RIGHT)
         ttk.Button(action_frame, text="恢复移除", command=self.restore_removed_dialog).pack(side=tk.LEFT)
         ttk.Button(action_frame, text="文字对账单", style="Secondary.TButton", command=self.preview_receipt_text).pack(side=tk.RIGHT, padx=10)
 
@@ -949,7 +954,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             fd, path = tempfile.mkstemp(suffix='.html', text=True)
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(html_content)
-            webbrowser.open(f"file://{path}")
+            if not webbrowser.open(Path(path).as_uri()):
+                raise RuntimeError("无法打开默认浏览器")
         except Exception as e:
             messagebox.showerror("生成错误", f"无法生成小票文件: {str(e)}")
 

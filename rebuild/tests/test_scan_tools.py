@@ -10,6 +10,30 @@ class ScanToolTests(unittest.TestCase):
     setUp = test_ui.UITests.setUp
     scan = test_ui.UITests.scan
     # Keep separate cases without inheriting the older generic UI cases twice.
+    def test_session_discount_applies_to_scan_and_manual_until_cleared(self):
+        self.assertIsNone(self.app.session_discount)
+        self.app.db.save_product('B2', '另一商品', '1.01')
+        for value in ('NaN', '0', '10', '8.123'):
+            with self.assertRaises(ValueError):
+                self.app.set_session_discount(value)
+        self.app.set_session_discount('8.5')
+        self.assertIn('8.5 折', self.app.session_discount_banner.cget('text'))
+        self.assertEqual(self.app.session_discount_banner.winfo_manager(), 'pack')
+        self.scan('A1')
+        self.scan('001')
+        self.app.cancel_pair()
+        self.app.manual_prod_entry.set('B2')
+        self.app.manual_buyer_entry.set('002')
+        self.app.submit_manual_entry()
+        self.app.set_session_discount(None)
+        self.assertEqual(self.app.session_discount_banner.winfo_manager(), '')
+        self.scan('A1')
+        self.scan('002')
+        with self.app.db.get_conn() as conn:
+            rows = conn.execute('SELECT price_cents,original_price_cents,discount_reason FROM orders ORDER BY order_id').fetchall()
+        self.assertEqual(rows, [(1050,1235,'全场折扣 8.5 折'),(86,101,'全场折扣 8.5 折'),(1235,1235,'')])
+        self.assertNotIn('session_discount', self.app.preferences.value)
+
     def test_discount_once_and_confirmed_repeat(self):
         self.app.keep_prod_var.set(True)
         self.scan('A1')

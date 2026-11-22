@@ -27,4 +27,4 @@ $Result = Get-Content -Raw -Encoding UTF8 $Report | ConvertFrom-Json
 if (-not $Result.ok) { throw 'Packaged self-test did not pass.' }
 & $Python -m rebuild.windows.release
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
-Write-Host 'PASS: releases\BreadSugarRebuild-1.5-test-windows-x64.zip'
+Write-Host 'PASS: releases\BreadSugarRebuild-Production-v1.7.0-Windows-x64.zip'
