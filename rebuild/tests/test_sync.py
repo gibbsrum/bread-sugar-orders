@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from rebuild.core import DatabaseManager
 from rebuild.snapshot import encode, sha, export
 from rebuild.sync import SnapshotSync
@@ -34,7 +35,8 @@ class Server:
             if body['expected_revision'] != self.head['revision']:
                 raise SyncError('版本冲突', 409)
             parts = sorted((v for (s, _), v in self.parts.items() if s == body['snapshot_id']), key=lambda r:r['part'])
-            self.head = {'revision': self.head['revision']+1, 'snapshot_id': body['snapshot_id'], 'sha256': body['sha256'], 'total': len(parts)}
+            self.head = {'revision': self.head['revision']+1, 'snapshot_id': body['snapshot_id'], 'sha256': body['sha256'], 'total': len(parts),
+                         'created_at': '2026-11-21T15:20:51.010Z'}
             result = copy.deepcopy(self.head)
             self.replays[request_id] = result
             if self.fail_commit_once:
@@ -81,6 +83,23 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(self.data(self.a)['tables']['orders']), 2)
         self.assertEqual(self.server.head['revision'], 2)
         self.assertIsNotNone(self.a.sync_status()['last_download'])
+
+    def test_database_version_time_tracks_changes_not_repeat_downloads(self):
+        self.assertIsNone(self.a.sync_status()['data_version_time'])
+        self.seed(self.a)
+        local_time = self.a.sync_status()['data_version_time']
+        self.assertIsNotNone(local_time)
+        self.sync(self.a)
+        self.assertEqual(self.a.sync_status()['data_version_time'], local_time)
+        self.assertEqual(self.a.sync_status()['cloud_version_time'], self.server.head['created_at'])
+        with patch('rebuild.core.now', return_value='2026-11-22T10:00:00+08:00'):
+            self.sync(self.b)
+        with patch('rebuild.core.now', return_value='2026-11-22T11:00:00+08:00'):
+            self.sync(self.b)
+        state = self.b.sync_status()
+        self.assertEqual(state['data_version_time'], '2026-11-22T10:00:00+08:00')
+        self.assertEqual(state['last_download'], '2026-11-22T11:00:00+08:00')
+        self.assertEqual(state['cloud_version_time'], '2026-11-21T15:20:51.010Z')
 
     def test_lost_commit_response_retries_exact_request_after_restart(self):
         self.seed(self.a)

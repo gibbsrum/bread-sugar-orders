@@ -87,7 +87,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     
     def build_global_header(self):
-        toolbar = ttk.Frame(self, style='Card.TFrame', padding=(22, 12))
+        toolbar = ttk.Frame(self, style='Card.TFrame', padding=(22, 6))
         toolbar.pack(fill=tk.X)
         ttk.Label(toolbar, text='店铺一', style='Brand.TLabel', font=(self.font_family, 14, 'bold')).pack(side=tk.LEFT)
         ttk.Label(toolbar, text='订单管理', style='Muted.Card.TLabel').pack(side=tk.LEFT, padx=(12, 0))
@@ -95,11 +95,25 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(toolbar, text='同步数据', style='Primary.TButton',
                    command=lambda: self.sync_alert('手动')).pack(side=tk.RIGHT, padx=(0, 8))
 
-        self.header_frame = ttk.Frame(self, padding=(20, 8, 20, 0))
-        self.header_frame.pack(fill=tk.X)
+        self.header_frame = ttk.Frame(toolbar, style='Card.TFrame')
+        self.header_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(16, 12))
         self.lbl_sync_time = tk.Label(self.header_frame, justify=tk.LEFT, anchor='w',
-                                      padx=12, pady=6, font=self.custom_font)
+                                      padx=8, pady=1, font=self.custom_font)
         self.lbl_sync_time.pack(fill=tk.X)
+        local_version_row = ttk.Frame(self.header_frame, style='Card.TFrame', padding=(8, 0))
+        local_version_row.pack(fill=tk.X)
+        self.lbl_data_version = ttk.Label(local_version_row, style='Muted.Card.TLabel')
+        self.lbl_data_version.pack(side=tk.LEFT)
+        self.lbl_backup_status = ttk.Label(local_version_row, style='Muted.Card.TLabel')
+        self.lbl_backup_status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(12, 0))
+        self.lbl_cloud_version = ttk.Label(self.header_frame, style='Muted.Card.TLabel', padding=(8, 0))
+        self.lbl_cloud_version.pack(fill=tk.X)
+
+        def resize_status(event):
+            for label in (self.lbl_sync_time, self.lbl_cloud_version):
+                label.configure(wraplength=max(80, event.width - 16))
+
+        self.header_frame.bind('<Configure>', resize_status)
 
     def poll_db_timestamp(self):
         state = self.db.sync_status()
@@ -115,10 +129,14 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         else:
             label, color, background = "数据已同步", "#067647", "#ECFDF3"
         backup=self.backup_service.state
-        if backup['error']:color,background='#B42318','#FEE4E2'
         backup_text='本地备份异常，请点本地备份核查' if backup['error'] else ('本地备份中' if self.backup_service.busy else '本地备份：'+display_time(backup['last_success'], '尚未备份'))
-        self.lbl_sync_time.config(text=f"{label}\n待上传变更 {pending} | 下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}\n{backup_text}",
-                                  fg=color, bg=background, wraplength=max(self.winfo_width()-72, 500))
+        self.lbl_backup_status.config(text=backup_text, foreground='#B42318' if backup['error'] else '#5E6077')
+        version_time = display_time(state['data_version_time'], '暂无记录')
+        cloud_time = display_time(state['cloud_version_time'], '暂无已确认时间')
+        self.lbl_data_version.config(text=f'本机数据库版本时间：{version_time}')
+        self.lbl_cloud_version.config(text=f'云端数据库版本时间：{cloud_time}')
+        self.lbl_sync_time.config(text=f"{label} · 待上传变更 {pending}\n下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}",
+                                  fg=color, bg=background)
         self._status_job = self.after(1000, self.poll_db_timestamp)
 
     def setup_styles(self):

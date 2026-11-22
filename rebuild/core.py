@@ -78,6 +78,12 @@ class DatabaseManager(BusinessRules):
                 sha256 TEXT NOT NULL, base_revision INTEGER NOT NULL, local_revision INTEGER NOT NULL);
             ''')
             conn.execute('BEGIN IMMEDIATE')
+            sync_columns = {row[1] for row in conn.execute('PRAGMA table_info(sync_state)')}
+            add_version_time = 'data_version_time' not in sync_columns
+            if add_version_time:
+                conn.execute('ALTER TABLE sync_state ADD COLUMN data_version_time TEXT')
+            if 'cloud_version_time' not in sync_columns:
+                conn.execute('ALTER TABLE sync_state ADD COLUMN cloud_version_time TEXT')
             columns = {row[1] for row in conn.execute('PRAGMA table_info(orders)')}
             if 'original_price_cents' not in columns:
                 revision_before = conn.execute('SELECT local_revision FROM sync_state WHERE id=1').fetchone()[0]
@@ -88,6 +94,16 @@ class DatabaseManager(BusinessRules):
             conn.execute('''CREATE TABLE IF NOT EXISTS entry_audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, order_id INTEGER NOT NULL,
                 payload TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
+            if add_version_time:
+                conn.execute('''UPDATE sync_state SET data_version_time=(
+                    SELECT stamp FROM (
+                        SELECT create_time AS stamp FROM products
+                        UNION ALL SELECT create_time FROM orders
+                        UNION ALL SELECT modify_time FROM buyer_history_log
+                        UNION ALL SELECT recorded_at FROM entry_audit
+                    ) WHERE julianday(stamp) IS NOT NULL
+                    ORDER BY julianday(stamp) DESC LIMIT 1
+                ) WHERE id=1''')
             for name, columns in (
                 ('buyers_by_master', 'buyers(master_id)'),
                 ('orders_by_buyer_batch', 'orders(buyer_id, batch_num)'),
@@ -98,9 +114,13 @@ class DatabaseManager(BusinessRules):
                 conn.execute(f'CREATE INDEX IF NOT EXISTS {name} ON {columns}')
             for table in ("products", "buyers", "orders", "buyer_history_log", "entry_audit"):
                 for action in ("INSERT", "UPDATE", "DELETE"):
+                    if add_version_time:
+                        conn.execute(f'DROP TRIGGER IF EXISTS dirty_{table}_{action}')
                     conn.execute(f'''CREATE TRIGGER IF NOT EXISTS dirty_{table}_{action}
                         AFTER {action} ON {table} BEGIN
-                        UPDATE sync_state SET local_revision=local_revision+1 WHERE id=1; END''')
+                        UPDATE sync_state SET local_revision=local_revision+1,
+                            data_version_time=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        WHERE id=1; END''')
 
     def get_product(self, code):
         with self.get_conn() as conn:

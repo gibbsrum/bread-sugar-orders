@@ -1,5 +1,6 @@
 """启动、退出和手动触发的Cloudflare快照同步。"""
 from dataclasses import dataclass
+from datetime import datetime
 
 
 @dataclass
@@ -75,7 +76,8 @@ class SnapshotSync:
             if ack.get('snapshot_id') != id_ or ack.get('sha256') != digest or ack.get('revision') != base+1:
                 raise RuntimeError('云端提交确认错误，未标记成功')
             with self.db.get_conn() as conn:
-                conn.execute('UPDATE sync_state SET uploaded_revision=?,cloud_revision=?,last_upload=? WHERE id=1', (revision, base+1, now()))
+                conn.execute('''UPDATE sync_state SET uploaded_revision=?,cloud_revision=?,last_upload=?,
+                    cloud_version_time=NULL WHERE id=1''', (revision, base+1, now()))
                 conn.execute('DELETE FROM sync_pending WHERE id=?', (id_,))
             # Direct users of this class may have changed data during upload; UI locks editing.
             if self.db.sync_status()['local_revision'] != revision:
@@ -104,6 +106,14 @@ class SnapshotSync:
         latest = self.transport.call('/rebuild/head')
         if latest.get('revision') != head['revision'] or latest.get('snapshot_id') != head.get('snapshot_id'):
             raise RuntimeError('云端在下载期间更新，请重试；本地数据尚未替换')
+        cloud_time = latest.get('created_at') if head.get('snapshot_id') else None
+        try:
+            if not isinstance(cloud_time, str) or datetime.fromisoformat(cloud_time).utcoffset() is None:
+                cloud_time = None
+        except ValueError:
+            cloud_time = None
+        if cloud_time is None and head.get('snapshot_id') and head['revision'] == state['cloud_revision']:
+            cloud_time = state['cloud_version_time']
         # Keep an independent verified local backup BEFORE any replacement.
         backup = Path(self.db.db_name).parent / 'sync-backups' / (str(uuid.uuid4())+'.db')
         self.db.backup(backup)
@@ -115,5 +125,9 @@ class SnapshotSync:
             if doc is not None:
                 replace(conn, doc)
             revision = conn.execute('SELECT local_revision FROM sync_state WHERE id=1').fetchone()[0]
-            conn.execute('UPDATE sync_state SET uploaded_revision=?,cloud_revision=?,last_download=? WHERE id=1', (revision, head['revision'], now()))
+            downloaded_at = now()
+            version_time = downloaded_at if head['revision'] != state['cloud_revision'] else state['data_version_time']
+            conn.execute('''UPDATE sync_state SET uploaded_revision=?,cloud_revision=?,last_download=?,
+                data_version_time=?,cloud_version_time=? WHERE id=1''',
+                (revision, head['revision'], downloaded_at, version_time, cloud_time))
         return self.db.sync_status()
