@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 from decimal import Decimal
 from .core import DatabaseManager, cents
+from .text_fields import single_line
 from .time_display import BEIJING, beijing_time, display_time
 from .import_xlsx import normalize
 from .sync import SyncGate
@@ -28,6 +29,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         super().__init__()
         self.sync_gate = SyncGate()
         self.local_demo = local_demo
+        self.shipping_reminder_shown = False
         self.db = DatabaseManager(db_path)
         self.preferences = Preferences(Path(db_path).parent / 'preferences.json')
         self.speech = Speech()
@@ -327,7 +329,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.log_text.tag_configure("color_black", foreground="#333333") # 默认黑色兜底
 
     def update_combobox_autocomplete(self, widget, results):
-        values = [f'{code} | {name}' for code, name in results]
+        values = [f'{code} | {single_line(name)}' for code, name in results]
         widget['values'] = values
         widget.tk.call('ttk::combobox::Unpost', widget._w)
         if not hasattr(widget, 'custom_popdown'):
@@ -405,8 +407,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         if selected:
             widget.set(listing.get(selected[0]))
             self.close_autocomplete(widget)
-            widget.icursor(tk.END)
             widget.event_generate('<<ComboboxSelected>>')
+            widget.focus_force()
+            widget.selection_range(0, tk.END)
+            widget.icursor(tk.END)
 
     def bind_autocomplete(self, widget):
         def keypress(event):
@@ -624,7 +628,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 segments = [(line, 'color_black')] if isinstance(line, str) else line
                 log.insert(f'{number}.end', f'[{stamp}] ', ('color_black', *tags))
                 for text, color in segments:
-                    log.insert(f'{number}.end', text, (color, *tags))
+                    log.insert(f'{number}.end', ' '.join(text.splitlines()), (color, *tags))
             index = f'{len(lines)+1}.0'
             if completed_product is not None:
                 log.tag_add(group, '1.0', index)
@@ -663,6 +667,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.batch_cbox.bind("<<ComboboxSelected>>", lambda e: self.load_checkout_data())
         
         ttk.Button(ctrl_frame, text="刷新", style="Secondary.TButton", command=self.load_checkout_data).pack(side=tk.LEFT, padx=5)
+        ttk.Button(ctrl_frame, text="最近发货", command=self.show_recent_shipments).pack(side=tk.RIGHT)
         
         ttk.Label(ctrl_frame, text="筐底¥:", background="#FFFFFF").pack(side=tk.LEFT, padx=(10, 2))
         self.prepay_var = tk.StringVar(value="0")
@@ -892,7 +897,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 price = f"{r[4]:.2f}" if r[4] is not None else "0.00"
                 batch_str = "未发货" if (r[6] == 0 or r[6] is None) else f"批次 {r[6]}"
                 
-                self.tree_checkout.insert("", "end", values=("☐", r[0], b_id, b_name, r[3], price, display_time(r[5]), batch_str),
+                self.tree_checkout.insert("", "end", values=("☐", r[0], b_id, b_name, single_line(r[3]), price, display_time(r[5]), batch_str),
                                           tags=('discounted',) if r[7] else ())
                 
         self.calculate_total()
@@ -1210,6 +1215,19 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.product_context_menu = tk.Menu(self.tree_prod, tearoff=False)
         self.product_context_menu.add_command(label='复制')
         self.tree_prod.bind('<Button-3>', self.product_copy_menu)
+        def edit_selected_product(event):
+            row = self.tree_prod.identify_row(event.y)
+            if not row or self.tree_prod.identify_region(event.x, event.y) != 'cell':
+                return
+            _, code, name, price = self.tree_prod.item(row, 'values')
+            for entry, value in zip((ent_p_id, ent_p_name, ent_p_price), (code, name, price)):
+                if entry.instate(['disabled']):
+                    return
+                entry.delete(0, tk.END)
+                entry.insert(0, value)
+            ent_p_name.focus_set()
+
+        self.tree_prod.bind('<Double-1>', edit_selected_product)
         self.tree_prod.heading("price", text="单价")
         self.tree_prod.column("price", width=60, anchor="center")
         
@@ -1409,7 +1427,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 
             for row in conn.execute(query):
                 time_str = display_time(row[0])
-                self.tree_prod.insert("", "end", values=(time_str, row[1], row[2], f"{row[3]:.2f}"))
+                self.tree_prod.insert("", "end", values=(time_str, row[1], single_line(row[2]), f"{row[3]:.2f}"))
 
     def sort_buyer_by_id(self):
         """控制买家编号的升降序状态"""
@@ -1651,7 +1669,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                     batch_str = "未发货" if (row[5] == 0 or row[5] is None) else f"批次 {row[5]}"
                     price = float(row[3])
                     total_amt += price
-                    tree.insert("", "end", values=(row[0], row[1], row[2], f"{price:.2f}", display_time(time_str), batch_str))
+                    tree.insert("", "end", values=(row[0], single_line(row[1]), single_line(row[2]), f"{price:.2f}", display_time(time_str), batch_str))
 
         ttk.Label(bottom_frame, text=f"💰 【{date_str}】营业总计：¥ {total_amt:.2f}", font=(self.font_family, 16, "bold"), foreground="#D9001B").pack(side=tk.RIGHT)
     
@@ -1732,9 +1750,16 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 visit(widget)
         visit(self.notebook)
 
+    def show_shipping_reminder(self):
+        if self.shipping_reminder_shown:
+            return
+        self.shipping_reminder_shown = True
+        messagebox.showinfo('发货检查提醒', '请检查是否有客户待发货。可在「结算与发货」核对待发货订单和最近发货记录。', parent=self)
+
     def startup_gate(self):
         if self.local_demo:
             messagebox.showwarning("仅供本地模拟测试", "本窗口不会下载或上传数据，禁止用于正式双机作业。", parent=self)
+            self.show_shipping_reminder()
             return
         self.sync_ui.start('启动')
 

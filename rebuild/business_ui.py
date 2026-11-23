@@ -1,9 +1,79 @@
 import json
 import tkinter as tk
 from tkinter import ttk, messagebox
+from .time_display import display_time
+from .sync_ui import show_centered_modal
+from .text_fields import single_line
 
 
 class BusinessUI:
+    def show_recent_shipments(self):
+        window = tk.Toplevel(self)
+        window.withdraw()
+        window.title('最近发货')
+        window.transient(self)
+        window.geometry('940x620')
+        window.minsize(720, 460)
+        panel = ttk.Frame(window, style='Card.TFrame', padding=16)
+        panel.pack(fill=tk.BOTH, expand=True)
+        header = ttk.Frame(panel, style='Card.TFrame')
+        header.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(header, text='最近发货 · 最近 50 个批次', style='Title.TLabel',
+                  font=self.title_font).pack(side=tk.LEFT)
+
+        def table(columns, height):
+            frame = ttk.Frame(panel, style='Card.TFrame')
+            frame.pack(fill=tk.BOTH, expand=True)
+            view = ttk.Treeview(frame, columns=[key for key, _, _ in columns],
+                                show='headings', height=height, selectmode='browse')
+            scroll = ttk.Scrollbar(frame, command=view.yview)
+            scroll.pack(side=tk.RIGHT, fill=tk.Y)
+            view.configure(yscrollcommand=scroll.set)
+            view.pack(fill=tk.BOTH, expand=True)
+            for key, title, width in columns:
+                view.heading(key, text=title)
+                view.column(key, width=width, minwidth=55)
+            self.show_clipped_table_values(view)
+            return view
+
+        batches = table((('customer', '客户', 230), ('count', '件数', 68),
+                         ('amount', '商品总额', 120), ('time', '发货时间', 180),
+                         ('batch', '批次', 80)), 7)
+        detail_title = ttk.Label(panel, text='选择一条批次查看商品明细', padding=(0, 9))
+        detail_title.pack(anchor='w')
+        details = table((('buyer', '下单客户', 190), ('product', '商品名称', 280),
+                         ('price', '成交单价', 100), ('order', '流水号', 70)), 7)
+        batch_details = {}
+
+        def select(event=None):
+            details.delete(*details.get_children())
+            chosen = batches.selection()
+            if not chosen:
+                detail_title.config(text='暂无可查看的发货明细')
+                return
+            customer, batch, lines = batch_details[chosen[0]]
+            detail_title.config(text=f'{customer} · 批次 {batch} · 商品明细')
+            for order, buyer, name, product, cents in lines:
+                details.insert('', 'end', values=(f'[{buyer}] {single_line(name)}', single_line(product), f'¥{cents/100:,.2f}', order))
+
+        def refresh():
+            batches.delete(*batches.get_children())
+            batch_details.clear()
+            for master, customer, batch, stamp, lines in self.db.recent_shipments():
+                label = f'[{master}] {single_line(customer)}'
+                amount = sum(line[-1] for line in lines)
+                item = batches.insert('', 'end', values=(
+                    label, len(lines), f'¥{amount/100:,.2f}', display_time(stamp, '无历史记录'), batch))
+                batch_details[item] = label, batch, lines
+            if batch_details:
+                batches.selection_set(next(iter(batch_details)))
+            select()
+
+        batches.bind('<<TreeviewSelect>>', select)
+        ttk.Button(header, text='刷新', command=refresh).pack(side=tk.RIGHT)
+        refresh()
+        show_centered_modal(window, self, modal=False)
+
     def do_checkout_selected(self):
         ids=[self.tree_checkout.item(item,'values')[1] for item in self.tree_checkout.get_children() if self.tree_checkout.item(item,'values')[0]=='☑']
         try:

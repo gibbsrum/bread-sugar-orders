@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "APP=%~dp0rebuild-dist-v1.8.3\BreadSugarRebuild\BreadSugarRebuild.exe"
+set "APP=%~dp0rebuild-dist-v1.8.4\BreadSugarRebuild\BreadSugarRebuild.exe"
 set "PRODUCTION=%LOCALAPPDATA%\BreadSugar\RebuildProduction"
 if not exist "%APP%" (
     echo BreadSugarRebuild.exe was not found. Keep this launcher in the BuildKit folder.

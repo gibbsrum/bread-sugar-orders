@@ -48,8 +48,13 @@ def read_xlsx(path):
         return sheet.attrib["name"], result
 
 
+from .text_fields import single_line
+
+
 def normalize(path, kind):
     sheet, source = read_xlsx(path)
+    source = [(number, {column: single_line(value) for column, value in cells.items()})
+              for number, cells in source]
     first = source[0][1] if source else {}
     header_skipped = bool(source and ((kind=='customers' and first.get('A') in ('昵称','客户名称','客户昵称','名称') and first.get('B') in ('编号','客户编号')) or (kind=='products' and first.get('A') in ('商品编号','编号') and first.get('B') in ('商品名称','名称') and first.get('C') in ('商品价格','单价','价格'))))
     if header_skipped:
@@ -120,7 +125,7 @@ def parse_paste(text, kind):
     seen=set()
     for index, values in enumerate(reader,1):
         if not any(v.strip() for v in values):continue
-        parts=[v.strip() for v in values]
+        parts=[single_line(v) for v in values]
         if not records and index==1:
             if kind=='products' and len(parts)==3 and parts[0] in ('商品编号','编号') and parts[1] in ('商品名称','名称') and parts[2] in ('商品价格','价格','单价'):continue
             if kind=='customers' and len(parts)==2 and parts[0] in ('客户名称','客户昵称','昵称','名称') and parts[1] in ('客户编号','编号'):continue

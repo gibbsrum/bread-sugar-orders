@@ -64,6 +64,34 @@ class BusinessRules:
             master=self.resolve_group(customer,conn)
             return rows(conn,'SELECT o.* FROM orders o JOIN buyers b ON b.buyer_id=o.buyer_id WHERE b.master_id=? AND o.batch_num=?',(master,int(batch)))
 
+    def recent_shipments(self, limit=50):
+        with self.get_conn() as conn:
+            records = conn.execute("""
+                WITH latest_ship AS (
+                    SELECT order_id, MAX(id) AS event_id
+                    FROM entry_audit WHERE action='ship' GROUP BY order_id
+                )
+                SELECT root.buyer_id, root.buyer_name, o.batch_num,
+                       a.recorded_at, o.order_id, b.buyer_id, b.buyer_name,
+                       o.prod_name, o.price_cents
+                FROM orders o
+                JOIN buyers b ON b.buyer_id=o.buyer_id
+                JOIN buyers root ON root.buyer_id=b.master_id
+                LEFT JOIN latest_ship s ON s.order_id=o.order_id
+                LEFT JOIN entry_audit a ON a.id=s.event_id
+                WHERE o.batch_num>0
+                ORDER BY julianday(a.recorded_at) DESC, a.id DESC, o.order_id DESC
+            """)
+            batches = {}
+            for master, customer, batch, shipped_at, *detail in records:
+                key = master, batch
+                if key not in batches:
+                    if len(batches) >= limit:
+                        continue
+                    batches[key] = (master, customer, batch, shipped_at, [])
+                batches[key][-1].append(detail)
+            return list(batches.values())
+
     def unship(self, customer, batch):
         batch=int(batch)
         if batch<=0:raise ValueError('请选择一个具体发货批次')

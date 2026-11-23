@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 
-def show_centered_modal(dialog, parent):
+def show_centered_modal(dialog, parent, *, modal=True):
     parent.update_idletasks()
     dialog.update_idletasks()
     width = dialog.winfo_reqwidth()
@@ -14,7 +14,8 @@ def show_centered_modal(dialog, parent):
     dialog.geometry(f'{width}x{height}+{x}+{y}')
     dialog.deiconify()
     dialog.lift()
-    dialog.grab_set()
+    if modal:
+        dialog.grab_set()
 
 
 class SyncUI:
@@ -82,6 +83,8 @@ class SyncUI:
                     self.app.set_editing(True)
                     self.app.scan_entry.focus_set()
                     if not self.app.local_demo:self.app.backup_tick()
+                    if context == "启动":
+                        self.app.show_shipping_reminder()
             else:
                 self.last_error = result
                 self.app.sync_gate.ready = False

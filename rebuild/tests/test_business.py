@@ -79,7 +79,7 @@ class BusinessTests(unittest.TestCase):
 
     def test_paste_headers_quoted_newline_and_invalid_price(self):
         parsed=parse_paste('商品编号\t商品名称\t单价\nA1\t"完整\n商品名称"\t12.35','products')
-        self.assertEqual(parsed[0]['name'],'完整\n商品名称')
+        self.assertEqual(parsed[0]['name'],'完整 商品名称')
         self.assertEqual(parsed[0]['price_cents'],1235)
         customers=parse_paste('客户名称\t客户编号\n客户\t001','customers')
         self.assertEqual(customers[0]['code'],'001')

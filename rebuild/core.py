@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from contextlib import nullcontext
 from .business import BusinessRules
+from .text_fields import single_line
 
 
 def now():
@@ -146,6 +147,7 @@ class DatabaseManager(BusinessRules):
             return conn.execute("SELECT buyer_id,buyer_name,master_id,is_manual FROM buyers WHERE buyer_id=?", (code,)).fetchone()
 
     def save_product(self, code, name, price, _conn=None):
+        name = single_line(name)
         kind, code = classify(code)
         if kind != "product" or not name.strip() or len(name.strip())>200 or len(code.strip())>64:
             raise ValueError("请填写合法商品编号与名称")
@@ -160,6 +162,7 @@ class DatabaseManager(BusinessRules):
                 WHERE products.prod_name<>excluded.prod_name OR products.price<>excluded.price''', (code.strip(), name.strip(), amount / 100, now()))
 
     def save_buyer(self, code, name, _conn=None):
+        name = single_line(name)
         if classify(code)[0] != "buyer" or not name.strip() or len(name.strip())>200 or len(code.strip())>64:
             raise ValueError("请填写合法客户编号与名称")
         code, name = code.strip(), name.strip()
@@ -191,7 +194,7 @@ class DatabaseManager(BusinessRules):
             if len(reason) > 300:
                 raise ValueError('折扣原因不能超过300字')
             result = conn.execute('''INSERT INTO orders(buyer_id,prod_id,create_time,prod_name,price_cents,original_price_cents,discount_reason)
-                VALUES(?,?,?,?,?,?,?)''', (buyer_id, prod_id, now(), product[0], price, original, reason))
+                VALUES(?,?,?,?,?,?,?)''', (buyer_id, prod_id, now(), single_line(product[0]), price, original, reason))
             order_id = result.lastrowid
             import json
             payload = json.dumps({'buyer_id': buyer_id, 'prod_id': prod_id, 'price_cents': price,
