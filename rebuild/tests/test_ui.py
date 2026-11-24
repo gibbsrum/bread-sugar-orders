@@ -73,7 +73,8 @@ class UITests(unittest.TestCase):
         metrics = font.Font(root=self.app, font=listing.cget('font'))
         self.assertGreaterEqual(listing.winfo_width(), metrics.measure('A1 | ' + name))
         popup = entry.custom_popdown
-        self.assertEqual(popup.winfo_rootx(), entry.winfo_rootx())
+        right_edge = self.app.winfo_rootx() + self.app.winfo_width()
+        self.assertEqual(popup.winfo_rootx(), min(entry.winfo_rootx(), right_edge - popup.winfo_width()))
         self.assertEqual(popup.winfo_rooty(), entry.winfo_rooty() + entry.winfo_height())
         self.app.update_combobox_autocomplete(entry, [('A1', name * 4)] * 15)
         self.app.update()

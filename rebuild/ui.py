@@ -238,41 +238,56 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     def build_scan_tab(self, parent):
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(5, weight=1)
+        parent.rowconfigure(4, weight=1)
         
         ttk.Label(parent, text="扫码工作台", style="Title.TLabel", font=self.title_font).grid(row=0, column=0, pady=(20,10), padx=20, sticky="w")
         
-        input_frame = ttk.Frame(parent, style="Card.TFrame")
-        input_frame.grid(row=1, column=0, padx=20, pady=5, sticky="ew")
+        entry_area = ttk.Frame(parent, style='Card.TFrame')
+        entry_area.grid(row=1, column=0, padx=20, pady=5, sticky='ew')
+        entry_area.columnconfigure(0, weight=1)
+        input_frame = ttk.Frame(entry_area, style="Card.TFrame")
+        input_frame.grid(row=0, column=0, sticky='nw')
         ttk.Label(input_frame, text="先扫描商品编号，再扫描客户编号 · 更换商品请先取消待配对", background="#FFFFFF").pack(anchor="w")
-        self.scan_entry = ttk.Entry(input_frame, style="Scan.TEntry", font=(self.font_family, 21), width=40)
-        self.scan_entry.pack(fill=tk.X, pady=(5, 0))
+        scan_row = ttk.Frame(input_frame, style='Card.TFrame')
+        scan_row.pack(fill=tk.X, pady=(5, 0))
+        self.scan_entry = ttk.Entry(scan_row, style="Scan.TEntry", font=(self.font_family, 21), width=24)
+        self.scan_entry.pack(side=tk.LEFT)
+        self.scan_step_label = ttk.Label(scan_row, text='下一步：扫商品', padding=(10, 6),
+                                         background='#ECE9FC', foreground='#403195',
+                                         font=(self.font_family, 11, 'bold'))
+        self.scan_step_label.pack(side=tk.LEFT, padx=(12, 0))
         self.scan_entry.bind("<Return>", self.process_scan_input)
         self.scan_entry.focus()
         
         self.status_frame = ttk.Frame(parent, style="Card.TFrame")
         self.status_frame.grid(row=2, column=0, padx=20, pady=5, sticky="ew")
         
-        self.lbl_ctx_product = ttk.Label(self.status_frame, text="当前锁定商品：[无]", font=(self.font_family, 14), background="#FFFFFF", foreground="#405E57")
-        self.lbl_ctx_product.pack(fill=tk.X, padx=4, pady=(2, 4))
-        self.status_frame.bind('<Configure>', lambda event: self.lbl_ctx_product.configure(wraplength=max(100, event.width-12)))
-        
-        self.keep_prod_var = tk.BooleanVar(value=False)
-        self.chk_keep_prod = ttk.Checkbutton(self.status_frame, text="连续录入", variable=self.keep_prod_var, command=self.mode_changed)
-        self.chk_keep_prod.pack(side=tk.LEFT, padx=4)
-        
-        self.chk_voice = ttk.Checkbutton(self.status_frame, text="语音播报", variable=self.voice_enabled_var, command=self.voice_changed)
-        self.chk_voice.pack(side=tk.LEFT, padx=5)
+        self.lbl_ctx_product = ttk.Label(self.status_frame, text="当前锁定商品：[无]", font=(self.font_family, 14, "bold"), background="#FFFFFF", foreground="#403195")
+        self.status_frame.columnconfigure(0, weight=3, uniform='scan_status')
+        self.status_frame.columnconfigure(1, weight=2, uniform='scan_status')
+        self.lbl_ctx_product.grid(row=0, column=0, sticky='nw', padx=(4, 10))
         
         self.lbl_sys_msg = ttk.Label(self.status_frame, text="", style="Alert.TLabel")
-        self.lbl_sys_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
-        self.lbl_sys_msg.bind('<Configure>', lambda event: self.lbl_sys_msg.configure(wraplength=max(100, event.width-12)))
+        self.lbl_sys_msg.grid(row=0, column=1, sticky='nw')
+
+        def resize_scan_status(event):
+            self.lbl_ctx_product.configure(wraplength=max(100, event.width * 3 // 5 - 18))
+            self.lbl_sys_msg.configure(wraplength=max(100, event.width * 2 // 5 - 4))
+
+        self.status_frame.bind('<Configure>', resize_scan_status)
         tools = ttk.Frame(parent, style='Card.TFrame')
         tools.grid(row=3, column=0, padx=20, pady=8, sticky='ew')
+        mode_row = ttk.Frame(tools, style='Card.TFrame')
+        mode_row.pack(fill=tk.X)
         self.mode_var = tk.StringVar(value='配对录入 · 先商品后客户')
-        self.mode_label = ttk.Label(tools, textvariable=self.mode_var, font=(self.font_family, 12, 'bold'), foreground='#405E57', background='#EDF3EF', padding=6)
-        self.mode_label.pack(anchor='w')
+        self.mode_label = ttk.Label(mode_row, textvariable=self.mode_var, font=(self.font_family, 12, 'bold'), foreground='#405E57', background='#EDF3EF', padding=6)
+        self.mode_label.pack(side=tk.LEFT)
+        self.chk_voice = ttk.Checkbutton(mode_row, text="语音播报", variable=self.voice_enabled_var, command=self.voice_changed)
+        self.chk_voice.pack(side=tk.RIGHT)
         actions = ttk.Frame(tools, style='Card.TFrame'); actions.pack(fill=tk.X, pady=5)
+        self.keep_prod_var = tk.BooleanVar(value=False)
+        self.chk_keep_prod = ttk.Checkbutton(actions, text="连续录入", variable=self.keep_prod_var, command=self.mode_changed)
+        self.chk_keep_prod.pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(actions, text='全场折扣', command=self.session_discount_dialog).pack(side=tk.LEFT, padx=(0,6))
         quick_discount_button = ttk.Button(actions, text='快速折扣', command=self.discount_dialog)
         quick_discount_button.pack(side=tk.LEFT, padx=(0,6))
@@ -295,24 +310,25 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         }
         self.shortcut_labels = {action: control.cget('text') for action, control in self.shortcut_controls.items()}
 
-        manual_frame = ttk.Frame(parent, style="Card.TFrame")
-        manual_frame.grid(row=4, column=0, padx=20, pady=5, sticky="ew")
-        ttk.Label(manual_frame, text="手动补录 · 支持名称与编号搜索", background="#FFFFFF", font=(self.font_family, 10, "bold")).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0,5))
+        ttk.Separator(entry_area, orient='vertical').grid(row=0, column=1, sticky='ns', padx=14)
+        manual_frame = ttk.Frame(entry_area, style="Card.TFrame")
+        manual_frame.grid(row=0, column=2, sticky='ne')
+        ttk.Label(manual_frame, text="手动补录", background="#FFFFFF", font=(self.font_family, 10, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 3))
         
         ttk.Label(manual_frame, text="搜索商品:", background="#FFFFFF").grid(row=1, column=0, sticky="w")
-        self.manual_prod_entry = ttk.Combobox(manual_frame, width=30, font=self.custom_font)
-        self.manual_prod_entry.grid(row=1, column=1, padx=5)
+        self.manual_prod_entry = ttk.Combobox(manual_frame, width=21, font=self.custom_font)
+        self.manual_prod_entry.grid(row=1, column=1, padx=(6, 8), pady=(0, 3))
         self.manual_prod_entry.bind("<KeyRelease>", self.fuzzy_search_product)
         
-        ttk.Label(manual_frame, text="搜索买家:", background="#FFFFFF").grid(row=1, column=2, sticky="w", padx=(15,0))
-        self.manual_buyer_entry = ttk.Combobox(manual_frame, width=25, font=self.custom_font)
-        self.manual_buyer_entry.grid(row=1, column=3, padx=5)
+        ttk.Label(manual_frame, text="搜索买家:", background="#FFFFFF").grid(row=2, column=0, sticky="w")
+        self.manual_buyer_entry = ttk.Combobox(manual_frame, width=21, font=self.custom_font)
+        self.manual_buyer_entry.grid(row=2, column=1, padx=(6, 8))
         self.manual_buyer_entry.bind("<KeyRelease>", self.fuzzy_search_buyer)
         
-        ttk.Button(manual_frame, text="确认手动录入", style="Primary.TButton", command=self.submit_manual_entry).grid(row=1, column=4, padx=15)
+        ttk.Button(manual_frame, text="确认补录", style="Primary.TButton", command=self.submit_manual_entry).grid(row=1, column=2, rowspan=2)
         
         log_frame = ttk.Frame(parent, style="Card.TFrame")
-        log_frame.grid(row=5, column=0, padx=20, pady=10, sticky="nsew")
+        log_frame.grid(row=4, column=0, padx=20, pady=10, sticky="nsew")
         ttk.Label(log_frame, text="最近录入流水", background="#FFFFFF", font=(self.font_family, 11, "bold")).pack(anchor="w", pady=(0, 10))
         
         self.log_text = tk.Text(log_frame, font=self.custom_font, bg="#F7F7FA", relief="flat", padx=12, pady=8, highlightthickness=1, highlightbackground="#E0E0EC", height=10)
@@ -569,8 +585,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         if self.discount and self.discount['product'] != product[0]:
             self.discount = None
             self.discount_var.set('标准价格')
-        self.current_product = product
-        self.lbl_ctx_product.config(text=f"当前锁定商品：{product[1]} (¥{product[2]})")
+        self.set_scan_product(product)
         
         self.log_sys([('🏷️ 锁定商品：', 'color_black'), (product[1], 'color_green')],
                      pending_product=product[0])
@@ -594,6 +609,15 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.speak_text(f"买家 {' '.join(buyer[0])} {buyer[1]}")
         if not self.create_order_record(buyer, self.current_product):
             self.log_sys([('👤 客户：', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue')])
+
+    def set_scan_product(self, product):
+        self.current_product = product
+        if product is None:
+            self.lbl_ctx_product.config(text='当前商品：未选择')
+            self.scan_step_label.config(text='下一步：扫商品')
+        else:
+            self.lbl_ctx_product.config(text=f'当前锁定商品：{single_line(product[1])} (¥{product[2]:.2f})')
+            self.scan_step_label.config(text='下一步：扫客户')
 
     def create_order_record(self, buyer, product):
         return self.commit_entry(buyer, product)
@@ -1332,24 +1356,34 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_buyer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
     def show_product_import_history(self):
+        entries = (
+            f'{display_time(stamp)} · 商品 {code} · 更新 {count} 件未发货商品\n'
+            f'原资料：{single_line(old)} · ¥{old_price/100:.2f}\n'
+            f'新资料：{new} · ¥{new_price/100:.2f}'
+            for code, stamp, old, new, old_price, new_price, count in self.db.product_import_history()
+        )
+        self.show_change_history('商品变更记录', entries, '这台电脑暂无商品导入变更记录。')
+
+    def show_customer_name_changes(self):
+        entries = (
+            f'{display_time(stamp)} · 客户 {code}\n原名称：{single_line(old)}\n新名称：{single_line(new)}'
+            for code, stamp, old, new in self.db.customer_name_changes()
+        )
+        self.show_change_history('客户变更记录', entries, '暂无客户名称变更记录。')
+
+    def show_change_history(self, title, entries, empty):
         from .sync_ui import show_centered_modal
 
-        history = self.db.product_import_history()
         window = tk.Toplevel(self)
         window.withdraw()
-        window.title('商品变更记录')
+        window.title(title)
         window.transient(self)
         scroll = ttk.Scrollbar(window)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         text = tk.Text(window, width=74, height=20, wrap=tk.WORD, padx=12, pady=10, yscrollcommand=scroll.set)
         text.pack(fill=tk.BOTH, expand=True)
         scroll.config(command=text.yview)
-        for code, stamp, old, new, old_price, new_price, count in history:
-            text.insert(tk.END, f'{display_time(stamp)} · 商品 {code} · 更新 {count} 件未发货商品\n'
-                        f'原资料：{single_line(old)} · ¥{old_price/100:.2f}\n'
-                        f'新资料：{new} · ¥{new_price/100:.2f}\n\n')
-        if not history:
-            text.insert(tk.END, '这台电脑暂无商品导入变更记录。')
+        text.insert(tk.END, '\n\n'.join(entries) or empty)
         text.config(state=tk.DISABLED)
         show_centered_modal(window, self, modal=False)
 
@@ -1718,6 +1752,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(bar, text="新增客户 / 粘贴客户", command=lambda: self.import_records("customers")).pack(side=tk.LEFT)
         ttk.Button(bar, text="导入客户Excel", command=lambda: self.import_excel("customers")).pack(side=tk.LEFT, padx=5)
         ttk.Button(bar, text="导入商品Excel", command=lambda: self.import_excel("products")).pack(side=tk.LEFT)
+        ttk.Button(bar, text="变更记录", command=self.show_customer_name_changes).pack(side=tk.LEFT, padx=5)
 
     def import_records(self, kind):
         dialog=tk.Toplevel(self);dialog.title('客户建档');dialog.geometry('560x360');dialog.transient(self);dialog.grab_set()

@@ -75,8 +75,6 @@ class SyncUI:
                 self.app.cancel_pair(announce=False)
                 self.app.undo_stack.clear()
                 self.app.last_entry_pair = None
-                self.app.current_product = self.app.current_buyer = None
-                self.app.lbl_ctx_product.config(text='当前锁定商品：[无]')
                 if context == '退出':
                     self.app.destroy()
                 else:

@@ -58,11 +58,11 @@ class ScanTools:
             self.speech.stop()
 
     def cancel_pair(self, announce=True):
-        self.current_product = self.current_buyer = None
+        self.current_buyer = None
+        self.set_scan_product(None)
         self._logged_product = None
         self.pending_second = None
         self.discount = None
-        self.lbl_ctx_product.config(text='当前商品：未选择')
         self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
         self.lbl_sys_msg.config(text='待配对内容已取消' if announce else '')
         if announce: self.speak_text('已取消')
@@ -202,10 +202,9 @@ class ScanTools:
                 self.discount = None
                 self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
             if not self.keep_prod_var.get():
-                self.current_product = None
+                self.set_scan_product(None)
                 self.discount = None
                 self.discount_var.set('单品折扣未启用' if self.session_discount is not None else '标准价格')
-                self.lbl_ctx_product.config(text='当前商品：未选择')
             return True
         except Exception as exc:
             self.lbl_sys_msg.config(text='录入失败：'+str(exc))

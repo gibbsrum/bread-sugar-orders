@@ -154,6 +154,12 @@ class BusinessRules:
             conn.execute('UPDATE buyers SET buyer_name=?,is_manual=0 WHERE buyer_id=?',(old[0],code))
             return old[0]
 
+    def customer_name_changes(self):
+        with self.get_conn() as conn:
+            return conn.execute('''SELECT buyer_id,modify_time,old_name,new_name
+                FROM buyer_history_log WHERE old_name<>new_name
+                ORDER BY julianday(modify_time) DESC, log_id DESC''').fetchall()
+
     def remove_orders(self, ids):
         ids=sorted({int(v) for v in ids})
         if not ids:raise ValueError('请先选择要移除的明细')
