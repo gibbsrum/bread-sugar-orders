@@ -1196,6 +1196,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         btn_frame.grid(row=1, column=2, columnspan=2, pady=10, sticky="ew")
         ttk.Button(btn_frame, text="保存(单条)", style="Primary.TButton", command=save_product).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(btn_frame, text="📋 Excel批量", style="Secondary.TButton", command=paste_from_excel).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(btn_frame, text="变更记录", command=self.show_product_import_history).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(btn_frame, text="🗑️ 删除", style="Secondary.TButton", command=delete_product).pack(side=tk.LEFT)
         
         tree_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
@@ -1329,6 +1330,28 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_buyer.configure(yscrollcommand=vsb_b.set)
         vsb_b.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree_buyer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+    def show_product_import_history(self):
+        from .sync_ui import show_centered_modal
+
+        history = self.db.product_import_history()
+        window = tk.Toplevel(self)
+        window.withdraw()
+        window.title('商品变更记录')
+        window.transient(self)
+        scroll = ttk.Scrollbar(window)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        text = tk.Text(window, width=74, height=20, wrap=tk.WORD, padx=12, pady=10, yscrollcommand=scroll.set)
+        text.pack(fill=tk.BOTH, expand=True)
+        scroll.config(command=text.yview)
+        for code, stamp, old, new, old_price, new_price, count in history:
+            text.insert(tk.END, f'{display_time(stamp)} · 商品 {code} · 更新 {count} 件未发货商品\n'
+                        f'原资料：{single_line(old)} · ¥{old_price/100:.2f}\n'
+                        f'新资料：{new} · ¥{new_price/100:.2f}\n\n')
+        if not history:
+            text.insert(tk.END, '这台电脑暂无商品导入变更记录。')
+        text.config(state=tk.DISABLED)
+        show_centered_modal(window, self, modal=False)
 
     def product_copy_menu(self, event):
         tree = self.tree_prod

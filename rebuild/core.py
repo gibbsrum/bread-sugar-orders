@@ -95,6 +95,11 @@ class DatabaseManager(BusinessRules):
             conn.execute('''CREATE TABLE IF NOT EXISTS entry_audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, order_id INTEGER NOT NULL,
                 payload TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS product_import_history (
+                id INTEGER PRIMARY KEY, prod_id TEXT NOT NULL, recorded_at TEXT NOT NULL,
+                old_name TEXT NOT NULL, new_name TEXT NOT NULL,
+                old_price_cents INTEGER NOT NULL, new_price_cents INTEGER NOT NULL,
+                updated_orders INTEGER NOT NULL)''')
             if add_version_time:
                 conn.execute('''UPDATE sync_state SET data_version_time=(
                     SELECT stamp FROM (
@@ -243,12 +248,40 @@ class DatabaseManager(BusinessRules):
                     if kind=='products':
                         amount=row.get('price_cents')
                         if type(amount) is not int or not 0<=amount<=100000000:raise ValueError('价格分格式错误')
-                        self.save_product(row['code'],row['name'],Decimal(amount)/100,_conn=conn)
+                        self.update_imported_product(conn, row['code'], row['name'], amount)
                     else:self.save_buyer(row['code'],row['name'],_conn=conn)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise ValueError(f'第{index}行：{exc}；整批未导入') from None
                 changed+=conn.total_changes>before
         return changed,len(records)-changed
+
+    def update_imported_product(self, conn, code, name, amount):
+        previous = conn.execute('SELECT prod_id,prod_name,price FROM products WHERE prod_id=? COLLATE NOCASE',
+                                (code.strip(),)).fetchone()
+        name = single_line(name)
+        self.save_product(code, name, Decimal(amount)/100, _conn=conn)
+        if previous is None:
+            return
+        actual_code, old_name, old_price = previous
+        old_cents = cents(old_price)
+        if (old_name, old_cents) == (name, amount):
+            return
+        if old_cents != amount:
+            result = conn.execute('''UPDATE orders SET prod_name=?, price_cents=?, original_price_cents=?,
+                discount_reason='' WHERE prod_id=? AND batch_num=0
+                AND (prod_name<>? OR price_cents<>? OR original_price_cents<>? OR discount_reason<>'')''',
+                (name, amount, amount, actual_code, name, amount, amount))
+        else:
+            result = conn.execute('UPDATE orders SET prod_name=? WHERE prod_id=? AND batch_num=0 AND prod_name<>?',
+                                  (name, actual_code, name))
+        conn.execute('''INSERT INTO product_import_history
+            (prod_id,recorded_at,old_name,new_name,old_price_cents,new_price_cents,updated_orders)
+            VALUES (?,?,?,?,?,?,?)''', (actual_code, now(), old_name, name, old_cents, amount, result.rowcount))
+
+    def product_import_history(self):
+        with self.get_conn() as conn:
+            return conn.execute('''SELECT prod_id,recorded_at,old_name,new_name,old_price_cents,new_price_cents,updated_orders
+                FROM product_import_history ORDER BY id DESC''').fetchall()
 
     def sync_status(self):
         with self.get_conn() as conn:

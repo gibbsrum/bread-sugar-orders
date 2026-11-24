@@ -33,6 +33,32 @@ class UITests(unittest.TestCase):
         self.app.scan_entry.insert(0, code)
         self.app.process_scan_input()
 
+    def test_all_product_changes_open_without_selection(self):
+        app = self.app
+        app.geometry('1060x740+100+65')
+        app.deiconify()
+        app.update()
+        app.db.save_product('B2', '旧商品', '8')
+        app.db.import_records([
+            {'code': 'A1', 'name': '新版甲', 'price_cents': 1200},
+            {'code': 'B2', 'name': '新版乙', 'price_cents': 800},
+            {'code': 'C3', 'name': '新建品', 'price_cents': 900},
+        ], 'products')
+        self.assertEqual([row[0] for row in app.db.product_import_history()], ['B2', 'A1'])
+        self.assertFalse(app.tree_prod.selection())
+        app.show_product_import_history()
+        app.update()
+        dialog = next(w for w in app.winfo_children()
+                      if getattr(w, 'title', lambda: None)() == '商品变更记录')
+        content = next(w for w in dialog.winfo_children() if w.winfo_class() == 'Text').get('1.0', 'end')
+        self.assertIn('商品 B2', content)
+        self.assertIn('商品 A1', content)
+        self.assertNotIn('商品 C3', content)
+        for coord, size in (('rootx', 'width'), ('rooty', 'height')):
+            center = lambda window: getattr(window, 'winfo_' + coord)() + getattr(window, 'winfo_' + size)() / 2
+            self.assertLess(abs(center(dialog) - center(app)), 40)
+        dialog.destroy()
+
     def test_autocomplete_sizes_to_text_and_scrolls_when_capped(self):
         from tkinter import font
 
