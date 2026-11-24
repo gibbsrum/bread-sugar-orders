@@ -1167,27 +1167,30 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         frame_prod.grid(row=0, column=0, rowspan=2, padx=10, pady=10, sticky="nsew")
         ttk.Label(frame_prod, text="商品字库", style="Title.TLabel").pack(anchor="w", pady=10, padx=10)
         
+        def update_delete_state(tree, button):
+            editing_allowed = not self.sync_ui.busy and (self.local_demo or self.sync_gate.ready)
+            button.configure(state='normal' if editing_allowed and tree.selection() else 'disabled')
+
         search_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
         search_p_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
-        ttk.Label(search_p_frame, text="🔍 搜索定位商品:", background="#FFFFFF").pack(side=tk.LEFT)
-        self.search_prod_data_entry = ttk.Combobox(search_p_frame, font=self.custom_font)
-        self.search_prod_data_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        ttk.Label(search_p_frame, text="定位商品", background="#FFFFFF").pack(side=tk.LEFT)
+        self.search_prod_data_entry = ttk.Combobox(search_p_frame, width=36, font=self.custom_font)
+        self.search_prod_data_entry.pack(side=tk.LEFT, padx=(8, 12))
         self.search_prod_data_entry.bind("<KeyRelease>", self.fuzzy_search_data_product)
         self.search_prod_data_entry.bind("<<ComboboxSelected>>", self.locate_data_product)
         self.search_prod_data_entry.bind("<Return>", self.locate_data_product)
 
         input_p = tk.Frame(frame_prod, background="#FFFFFF")
         input_p.pack(fill=tk.X, padx=10)
-        input_p.columnconfigure(3, weight=1)
-        ttk.Label(input_p, text="编号(字母数字):", background="#FFFFFF").grid(row=0, column=0, sticky="w")
+        ttk.Label(input_p, text="商品编号", background="#FFFFFF").grid(row=0, column=0, sticky="w")
         ent_p_id = ttk.Entry(input_p, width=14)
         ent_p_id.grid(row=0, column=1, padx=(5, 20), pady=5, sticky="w")
-        ttk.Label(input_p, text="名称:", background="#FFFFFF").grid(row=0, column=2, sticky="w")
-        ent_p_name = ttk.Entry(input_p)
-        ent_p_name.grid(row=0, column=3, padx=(5, 10), sticky="ew")
-        ttk.Label(input_p, text="单价 ¥:", background="#FFFFFF").grid(row=1, column=0, sticky="w")
-        ent_p_price = ttk.Entry(input_p, width=14)
-        ent_p_price.grid(row=1, column=1, padx=(5, 20), pady=5, sticky="w")
+        ttk.Label(input_p, text="商品名称", background="#FFFFFF").grid(row=0, column=2, sticky="w")
+        ent_p_name = ttk.Entry(input_p, width=35)
+        ent_p_name.grid(row=0, column=3, padx=(6, 14), sticky="w")
+        ttk.Label(input_p, text="单价 ¥", background="#FFFFFF").grid(row=0, column=4, sticky="w")
+        ent_p_price = ttk.Entry(input_p, width=9)
+        ent_p_price.grid(row=0, column=5, padx=(6, 12), pady=5, sticky="w")
 
         def save_product():
             try:
@@ -1216,13 +1219,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             self.load_products()
 
 
-        btn_frame = tk.Frame(input_p, background="#FFFFFF")
-        btn_frame.grid(row=1, column=2, columnspan=2, pady=10, sticky="ew")
-        ttk.Button(btn_frame, text="保存(单条)", style="Primary.TButton", command=save_product).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(btn_frame, text="📋 Excel批量", style="Secondary.TButton", command=paste_from_excel).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(btn_frame, text="变更记录", command=self.show_product_import_history).pack(side=tk.LEFT, padx=(0, 5))
-        ttk.Button(btn_frame, text="🗑️ 删除", style="Secondary.TButton", command=delete_product).pack(side=tk.LEFT)
-        
+        ttk.Button(input_p, text='保存商品', style='Primary.TButton', command=save_product).grid(row=0, column=6)
+        ttk.Label(input_p, text='双击列表中的商品可带入编辑', style='Muted.Card.TLabel').grid(
+            row=1, column=0, columnspan=7, sticky='w', pady=(1, 4)
+        )
+        product_actions = ttk.Frame(frame_prod, padding=(8, 3))
+        product_actions.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 8))
+        ttk.Button(product_actions, text='粘贴导入商品', command=paste_from_excel).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(product_actions, text='变更记录', command=self.show_product_import_history).pack(side=tk.LEFT)
+        delete_product_button = ttk.Button(product_actions, text='删除选中商品', command=delete_product, state='disabled')
+        delete_product_button.pack(side=tk.RIGHT)
+
         tree_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
         tree_p_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
@@ -1253,6 +1260,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             ent_p_name.focus_set()
 
         self.tree_prod.bind('<Double-1>', edit_selected_product)
+        self.tree_prod.bind('<<TreeviewSelect>>', lambda event: update_delete_state(self.tree_prod, delete_product_button))
         self.tree_prod.heading("price", text="单价")
         self.tree_prod.column("price", width=60, anchor="center")
         
@@ -1268,30 +1276,38 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         
         search_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
         search_b_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
-        ttk.Label(search_b_frame, text="🔍 搜索定位买家:", background="#FFFFFF").pack(side=tk.LEFT)
-        self.search_buyer_data_entry = ttk.Combobox(search_b_frame, font=self.custom_font)
-        self.search_buyer_data_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        ttk.Label(search_b_frame, text="定位客户", background="#FFFFFF").pack(side=tk.LEFT)
+        self.search_buyer_data_entry = ttk.Combobox(search_b_frame, width=36, font=self.custom_font)
+        self.search_buyer_data_entry.pack(side=tk.LEFT, padx=(8, 12))
         self.search_buyer_data_entry.bind("<KeyRelease>", self.fuzzy_search_data_buyer)
         self.search_buyer_data_entry.bind("<<ComboboxSelected>>", self.locate_data_buyer)
         self.search_buyer_data_entry.bind("<Return>", self.locate_data_buyer)
 
-        bind_frame = tk.Frame(frame_buyer, background="#FFFFFF")
-        bind_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
-        
-        ttk.Label(bind_frame, text="子买家编号:", background="#FFFFFF").grid(row=0, column=0, sticky="w")
-        ent_child_id = ttk.Entry(bind_frame, width=12)
-        ent_child_id.grid(row=0, column=1, padx=(5, 15), sticky="w") # 靠左贴紧
-        
-        ttk.Label(bind_frame, text="主编号:", background="#FFFFFF").grid(row=0, column=2, sticky="w")
-        ent_master_id = ttk.Entry(bind_frame, width=12)
-        ent_master_id.grid(row=0, column=3, padx=(5, 20), sticky="w") # 靠左贴紧
-        
-        ttk.Label(bind_frame, text="修改名称:", background="#FFFFFF").grid(row=1, column=0, sticky="w", pady=5)
-        ent_new_name = ttk.Entry(bind_frame, width=32)
-        ent_new_name.grid(row=1, column=1, columnspan=3, padx=(5, 20), pady=5, sticky="we")
+        bind_frame = ttk.Frame(frame_buyer, style='Card.TFrame')
+        bind_frame.pack(fill=tk.X, padx=10, pady=(0, 5))
+        ttk.Label(bind_frame, text='账号关联', font=(self.font_family, 10, 'bold')).grid(row=0, column=0, sticky='w', padx=(0, 15))
+        ttk.Label(bind_frame, text='要关联的客户编号').grid(row=0, column=1, sticky='w')
+        ent_child_id = ttk.Entry(bind_frame, width=10)
+        ent_child_id.grid(row=0, column=2, padx=(5, 14))
+        ttk.Label(bind_frame, text='并入的主客户编号').grid(row=0, column=3, sticky='w')
+        ent_master_id = ttk.Entry(bind_frame, width=10)
+        ent_master_id.grid(row=0, column=4, padx=(5, 10))
+
+        rename_frame = ttk.Frame(frame_buyer, style='Card.TFrame')
+        rename_frame.pack(fill=tk.X, padx=10, pady=(0, 4))
+        ttk.Label(rename_frame, text='客户改名', font=(self.font_family, 10, 'bold')).grid(row=0, column=0, sticky='w', padx=(0, 15))
+        ttk.Label(rename_frame, text='客户编号').grid(row=0, column=1, sticky='w')
+        ent_rename_id = ttk.Entry(rename_frame, width=10)
+        ent_rename_id.grid(row=0, column=2, padx=(5, 14))
+        ttk.Label(rename_frame, text='新名称').grid(row=0, column=3, sticky='w')
+        ent_new_name = ttk.Entry(rename_frame, width=24)
+        ent_new_name.grid(row=0, column=4, padx=(5, 10))
+        ttk.Label(rename_frame, text='可点列表选客户或直接输入编号', style='Muted.Card.TLabel').grid(
+            row=1, column=1, columnspan=6, sticky='w', pady=(2, 0)
+        )
 
         def rename_and_lock_buyer():
-            try:self.db.rename_buyer(ent_child_id.get().strip(),ent_new_name.get().strip())
+            try:self.db.rename_buyer(ent_rename_id.get().strip(),ent_new_name.get().strip())
             except ValueError as exc:messagebox.showwarning('未更名',str(exc),parent=self);return
             ent_new_name.delete(0,tk.END);self.load_buyers()
             messagebox.showinfo('更名成功','已保留名称历史并锁定人工名称',parent=self)
@@ -1299,7 +1315,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
         def rollback_buyer_name():
             if not messagebox.askyesno('恢复名称','恢复最近一次人工更名前的名称并解除锁定？',parent=self):return
-            try:name=self.db.restore_buyer_name(ent_child_id.get().strip())
+            try:name=self.db.restore_buyer_name(ent_rename_id.get().strip())
             except ValueError as exc:messagebox.showwarning('未恢复',str(exc),parent=self);return
             self.load_buyers();messagebox.showinfo('已恢复',name,parent=self)
 
@@ -1327,14 +1343,14 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             self.load_buyers()
 
         
-        ttk.Button(bind_frame, text="🔗 绑定", style="Primary.TButton", command=bind_account).grid(row=0, column=4, padx=(0, 5), sticky="w")
-        ttk.Button(bind_frame, text="🔓 解绑恢复独立", style="Secondary.TButton", command=unbind_account).grid(row=0, column=5, padx=5, sticky="w")
-        
-        ttk.Button(bind_frame, text="💾 修改并锁定", style="Secondary.TButton", command=rename_and_lock_buyer).grid(row=1, column=4, padx=(0, 5), sticky="w")
-        ttk.Button(bind_frame, text="🔄 撤销恢复", style="Secondary.TButton", command=rollback_buyer_name).grid(row=1, column=5, padx=5, sticky="w")
-        ttk.Button(bind_frame, text="🗑️ 删除选中", style="Secondary.TButton", command=delete_buyer).grid(row=1, column=6, padx=(5, 0), sticky="w")
-        
-        self.build_buyer_import(frame_buyer)
+        ttk.Button(bind_frame, text='绑定账号', style='Primary.TButton', command=bind_account).grid(row=0, column=5, padx=(0, 5))
+        ttk.Button(bind_frame, text='解绑为独立账号', command=unbind_account).grid(row=0, column=6)
+        ttk.Button(rename_frame, text='修改并锁定', command=rename_and_lock_buyer).grid(row=0, column=5, padx=(0, 5))
+        ttk.Button(rename_frame, text='恢复上次名称', command=rollback_buyer_name).grid(row=0, column=6)
+
+        buyer_actions = self.build_buyer_import(frame_buyer)
+        delete_buyer_button = ttk.Button(buyer_actions, text='删除选中客户', command=delete_buyer, state='disabled')
+        delete_buyer_button.pack(side=tk.RIGHT)
         tree_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
         tree_b_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
@@ -1349,6 +1365,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.tree_buyer.heading("master", text="所属主编号")
         self.tree_buyer.column("master", width=80, anchor="center")
         
+        def select_customer(event):
+            update_delete_state(self.tree_buyer, delete_buyer_button)
+            selection = self.tree_buyer.selection()
+            if selection and not ent_rename_id.instate(['disabled']):
+                code = self.tree_buyer.item(selection[0], 'values')[0]
+                if ent_rename_id.get() != code:
+                    ent_new_name.delete(0, tk.END)
+                    ent_rename_id.delete(0, tk.END)
+                    ent_rename_id.insert(0, code)
+
+        self.tree_buyer.bind('<<TreeviewSelect>>', select_customer)
         self.show_clipped_table_values(self.tree_buyer)
         vsb_b = ttk.Scrollbar(tree_b_frame, orient="vertical", command=self.tree_buyer.yview)
         self.tree_buyer.configure(yscrollcommand=vsb_b.set)
@@ -1753,6 +1780,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Button(bar, text="导入客户Excel", command=lambda: self.import_excel("customers")).pack(side=tk.LEFT, padx=5)
         ttk.Button(bar, text="导入商品Excel", command=lambda: self.import_excel("products")).pack(side=tk.LEFT)
         ttk.Button(bar, text="变更记录", command=self.show_customer_name_changes).pack(side=tk.LEFT, padx=5)
+        return bar
 
     def import_records(self, kind):
         dialog=tk.Toplevel(self);dialog.title('客户建档');dialog.geometry('560x360');dialog.transient(self);dialog.grab_set()
