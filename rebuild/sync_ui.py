@@ -21,6 +21,8 @@ def show_centered_modal(dialog, parent, *, modal=True):
 class SyncUI:
     def __init__(self, app, connection):
         self.app, self.connection = app, connection
+        from .lan_client import LanConnection
+        self.lan = isinstance(connection, LanConnection)
         self.busy = False
         self.progress = None
         self.last_error = ''
@@ -43,7 +45,9 @@ class SyncUI:
                 if context=='退出':
                     try:self.app.backup_service.create('退出')
                     except Exception as exc:raise RuntimeError('退出前本地备份失败：'+str(exc)) from None
-                if self.app.local_demo and context=='退出':state=self.app.db.sync_status()
+                if self.lan:
+                    state = self.connection.run(self.app.db, context)
+                elif self.app.local_demo and context=='退出':state=self.app.db.sync_status()
                 else:
                     if not self.connection:raise RuntimeError('尚未配置Cloudflare连接')
                     state = self.connection.synchronizer(self.app.db).run()
@@ -66,8 +70,9 @@ class SyncUI:
             self.progress.destroy()
             self.progress = None
             if success:
-                self.app.sync_gate.ready = True
-                self.app.sync_gate.error = ''
+                writable = not self.lan or result is True
+                self.app.sync_gate.ready = writable
+                self.app.sync_gate.error = '' if writable else '另一台电脑持有录单权 · 当前只读'
                 self.app.load_products()
                 self.app.load_buyers()
                 self.app.load_checkout_data()
@@ -78,7 +83,7 @@ class SyncUI:
                 if context == '退出':
                     self.app.destroy()
                 else:
-                    self.app.set_editing(True)
+                    self.app.set_editing(writable)
                     self.app.scan_entry.focus_set()
                     if not self.app.local_demo:self.app.backup_tick()
                     if context == "启动":
@@ -105,7 +110,7 @@ class SyncUI:
             alert.destroy()
             self.start(context)
         ttk.Button(buttons, text='重试同步', command=retry).pack(side=tk.LEFT, padx=4)
-        if self.connection:
+        if self.connection and not self.lan:
             ttk.Button(buttons, text='设备授权', command=lambda: self.authorize(alert, retry)).pack(side=tk.LEFT, padx=4)
         if context == '启动':
             ttk.Button(buttons, text='退出系统', command=self.app.destroy).pack(side=tk.RIGHT)
@@ -114,8 +119,10 @@ class SyncUI:
             def back():
                 alert.destroy()
                 # Explicit return permits same-machine work; red warning remains until success.
-                self.app.set_editing(True)
-            ttk.Button(buttons, text='返回本机继续处理', command=back).pack(side=tk.LEFT, padx=4)
+                if not self.lan:
+                    self.app.set_editing(True)
+            ttk.Button(buttons, text='返回只读查看' if self.lan else '返回本机继续处理',
+                       command=back).pack(side=tk.LEFT, padx=4)
             alert.protocol('WM_DELETE_WINDOW', back)
             if context == '退出':
                 def leave():

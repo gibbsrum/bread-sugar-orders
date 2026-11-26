@@ -25,17 +25,28 @@ def main():
     manifest={p.relative_to(folder).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     (folder/'files-sha256.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
     out=ROOT/'releases';out.mkdir(exist_ok=True)
-    archive=out/f'BreadSugarRebuild-Production-v{VERSION}-Windows-x64.zip'
-    with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
-        z.writestr('Launch-Production.cmd', '@echo off\r\nstart "" "%~dp0BreadSugarRebuild\\BreadSugarRebuild.exe"\r\n')
-        z.writestr('VERSION.txt', f'{VERSION}\n')
-        z.writestr('BreadSugarRebuild/production.mode', 'production\n')
-        for p in sorted(folder.rglob('*')):
-            if p.is_file():z.write(p,Path(folder.name)/p.relative_to(folder))
-    with zipfile.ZipFile(archive) as z:
-        if z.testzip() is not None:
-            raise ValueError('Invalid release ZIP')
-    archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+'  '+archive.name+'\n')
-    print(archive)
+    for edition, marker in (
+        ('Production', 'production.mode'),
+        ('LAN-Production', 'lan-production.mode'),
+    ):
+        archive = out / f'BreadSugarRebuild-{edition}-v{VERSION}-Windows-x64.zip'
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+            if edition == 'Production':
+                z.writestr('Launch-Production.cmd', '@echo off\r\nstart "" "%~dp0BreadSugarRebuild\\BreadSugarRebuild.exe"\r\n')
+            else:
+                z.write(ROOT / 'docs' / '局域网版升级.md', '局域网版升级.md')
+            z.writestr('VERSION.txt', f'{VERSION}\n')
+            z.writestr(f'BreadSugarRebuild/{marker}', 'production\n')
+            for path in sorted(folder.rglob('*')):
+                if path.is_file():
+                    z.write(path, Path(folder.name) / path.relative_to(folder))
+        with zipfile.ZipFile(archive) as z:
+            if z.testzip() is not None:
+                raise ValueError(f'Invalid release ZIP: {archive.name}')
+        archive.with_suffix('.zip.sha256').write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n',
+            encoding='ascii',
+        )
+        print(archive)
 
 if __name__=='__main__':main()

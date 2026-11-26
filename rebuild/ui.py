@@ -25,10 +25,11 @@ from .version import VERSION
 
 
 class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
-    def __init__(self, db_path, local_demo=False, connection=None):
+    def __init__(self, db_path, local_demo=False, connection=None, local_only=False):
         super().__init__()
         self.sync_gate = SyncGate()
         self.local_demo = local_demo
+        self.local_only = local_only
         self.shipping_reminder_shown = False
         self.db = DatabaseManager(db_path)
         self.preferences = Preferences(Path(db_path).parent / 'preferences.json')
@@ -74,7 +75,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.configure_actions()
         self.poll_db_timestamp()
         self.protocol("WM_DELETE_WINDOW", self.request_close)
-        if not self.local_demo:
+        if not (self.local_demo or self.local_only):
             self.set_editing(False)
         self._startup_job = self.after(100, self.startup_gate)
         if not self.local_demo:
@@ -99,8 +100,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Label(toolbar, text='订单管理', style='Muted.Card.TLabel').pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text='本地备份', command=self.backup_panel).pack(side=tk.RIGHT, padx=(0, 8))
         ttk.Button(toolbar, text='运行日志', command=lambda: show_runtime_log(self)).pack(side=tk.RIGHT, padx=(0, 8))
-        ttk.Button(toolbar, text='同步数据', style='Primary.TButton',
-                   command=lambda: self.sync_alert('手动')).pack(side=tk.RIGHT, padx=(0, 8))
+        if not self.local_only:
+            ttk.Button(toolbar, text='同步数据', style='Primary.TButton',
+                       command=lambda: self.sync_alert('手动')).pack(side=tk.RIGHT, padx=(0, 8))
 
         self.header_frame = ttk.Frame(toolbar, style='Card.TFrame')
         self.header_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(16, 12))
@@ -127,6 +129,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         pending = state['local_revision'] - state['uploaded_revision']
         if self.local_demo:
             label, color, background = "本地模拟测试 · 不连接云端", "#B42318", "#FEE4E2"
+        elif self.local_only:
+            label, color, background = "本机录单 · 云同步已停用", "#405E57", "#EDF3EF"
         elif self.sync_ui.busy:
             label, color, background = "正在同步 · 请等待", "#405E57", "#EDF3EF"
         elif not self.sync_gate.ready:
@@ -143,8 +147,12 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         version_time = display_time(state['data_version_time'], '暂无记录')
         cloud_time = display_time(state['cloud_version_time'], '暂无已确认时间')
         self.lbl_data_version.config(text=f'本机数据库版本时间：{version_time}')
-        self.lbl_cloud_version.config(text=f'云端数据库版本时间：{cloud_time}')
-        self.lbl_sync_time.config(text=f"{label} · 待上传变更 {pending}\n下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}",
+        lan = self.sync_ui.lan
+        if lan and not self.sync_ui.busy:
+            label = '局域网接力 · 本机持有录单权' if self.sync_gate.ready else self.sync_gate.error
+        self.lbl_cloud_version.config(text='' if self.local_only or lan else f'云端数据库版本时间：{cloud_time}')
+        sync_text = label if self.local_only or lan else f"{label} · 待上传变更 {pending}\n下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}"
+        self.lbl_sync_time.config(text=sync_text,
                                   fg=color, bg=background)
         self._status_job = self.after(1000, self.poll_db_timestamp)
 
@@ -1168,7 +1176,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ttk.Label(frame_prod, text="商品字库", style="Title.TLabel").pack(anchor="w", pady=10, padx=10)
         
         def update_delete_state(tree, button):
-            editing_allowed = not self.sync_ui.busy and (self.local_demo or self.sync_gate.ready)
+            editing_allowed = not self.sync_ui.busy and (self.local_only or self.local_demo or self.sync_gate.ready)
             button.configure(state='normal' if editing_allowed and tree.selection() else 'disabled')
 
         search_p_frame = tk.Frame(frame_prod, background="#FFFFFF")
@@ -1843,6 +1851,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         messagebox.showinfo('发货检查提醒', '请检查是否有客户待发货。可在「结算与发货」核对待发货订单和最近发货记录。', parent=self)
 
     def startup_gate(self):
+        if self.local_only:
+            self.show_shipping_reminder()
+            return
         if self.local_demo:
             messagebox.showwarning("仅供本地模拟测试", "本窗口不会下载或上传数据，禁止用于正式双机作业。", parent=self)
             self.show_shipping_reminder()
@@ -1850,12 +1861,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.sync_ui.start('启动')
 
     def sync_alert(self, context):
+        if self.local_only:
+            return
         if self.local_demo:
             messagebox.showwarning('本地模拟测试', '本地测试模式不连接云端，未进行同步。', parent=self)
             return
         self.sync_ui.start(context)
 
     def request_close(self):
+        if self.local_only:
+            self.destroy()
+            return
         if self.sync_ui.busy:
             self.bell()
             return

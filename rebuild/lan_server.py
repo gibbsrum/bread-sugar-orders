@@ -1,0 +1,97 @@
+"""Authenticated HTTPS endpoint for the LAN handoff store."""
+import json
+import secrets
+import ssl
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .lan_handoff import HandoffConflict, HandoffStore
+from .snapshot import MAX_BYTES
+
+
+def create_server(address, store, credentials, tls):
+    """Use a distinct secret for each device and an explicitly configured TLS context."""
+    if not credentials or any(len(value) < 32 for value in credentials.values()):
+        raise ValueError('每台设备需要独立的高强度访问密钥')
+    if len(set(credentials.values())) != len(credentials):
+        raise ValueError('设备访问密钥不能重复')
+    if not isinstance(tls, ssl.SSLContext):
+        raise ValueError('必须配置 HTTPS')
+    credentials = {device: value.encode('ascii') for device, value in credentials.items()}
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
+        def do_POST(self):
+            device = self.headers.get('X-Device-ID', '')
+            token = credentials.get(device)
+            supplied = self.headers.get('Authorization', '').encode('utf-8')
+            if token is None or not secrets.compare_digest(supplied, b'Bearer ' + token):
+                self.reply(401, {'error': '设备未获授权'})
+                return
+            if self.path not in ('/acquire', '/finish'):
+                self.reply(404, {'error': '接口不存在'})
+                return
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= MAX_BYTES + 8192:
+                    raise ValueError('请求大小无效')
+                payload = json.loads(self.rfile.read(size))
+                if not isinstance(payload, dict) or not isinstance(payload.get('ticket'), str):
+                    raise ValueError('请求格式无效')
+                ticket = payload['ticket']
+                if self.path == '/acquire':
+                    response = store.acquire(device, ticket)
+                else:
+                    base = payload['base_revision']
+                    if type(base) is not int or base < 0:
+                        raise ValueError('基础版本无效')
+                    response = {'revision': store.finish(device, ticket, base, payload.get('snapshot'))}
+            except HandoffConflict as exc:
+                self.reply(409, {'error': str(exc)})
+            except (ValueError, KeyError, TypeError, TimeoutError):
+                self.reply(400, {'error': '请求格式或快照无效'})
+            else:
+                self.reply(200, response)
+
+        def reply(self, status, response):
+            body = json.dumps(response, ensure_ascii=False).encode('utf-8')
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Server(ThreadingHTTPServer):
+        def finish_request(self, request, client_address):
+            request.settimeout(10)
+            with tls.wrap_socket(request, server_side=True) as secured:
+                super().finish_request(secured, client_address)
+
+    return Server(address, Handler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='局域网订单接力测试服务')
+    parser.add_argument('config', type=Path)
+    args = parser.parse_args()
+    config_path = args.config.resolve()
+    config = json.loads(config_path.read_text(encoding='utf-8-sig'))
+    root = config_path.parent
+    seed = json.loads((root / config['seed']).read_text(encoding='utf-8-sig'))
+    store = HandoffStore(root / config['database'], seed)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(root / config['certificate'], root / config['private_key'])
+    address = (config.get('bind', '127.0.0.1'), config['port'])
+    with create_server(address, store, config['devices'], tls) as server:
+        print(f'LAN handoff listening on {address[0]}:{server.server_port}', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()
