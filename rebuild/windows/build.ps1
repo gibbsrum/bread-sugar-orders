@@ -35,4 +35,4 @@ if ($Version -like '*-*') {
 }
 & $Python -m rebuild.windows.release --dist $Dist --report $Report
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
-Write-Host "PASS: releases\BreadSugarRebuild-Production-v$Version-Windows-x64.zip"
+Write-Host "PASS: releases\BreadSugarRebuild-LAN-Production-v$Version-Windows-x64.zip"

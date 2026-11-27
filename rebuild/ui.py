@@ -178,6 +178,12 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                         background=surface, foreground=muted, borderwidth=0)
         style.map('TNotebook.Tab', background=[('selected', selection), ('active', '#F4F1FF')],
                   foreground=[('selected', accent), ('active', ink)])
+        style.configure('Data.TNotebook.Tab', padding=(14, 6))
+        style.map('Data.TNotebook.Tab', expand=[('selected', (0, 4, 0, 0))],
+                  padding=[('selected', (19, 8))],
+                  font=[('selected', (self.font_family, 10, 'bold'))],
+                  background=[('selected', selection), ('active', '#F4F1FF')],
+                  foreground=[('selected', accent), ('active', ink)])
         style.layout('Workspace.TNotebook', [('Notebook.padding', {'sticky': 'nsew'})])
         style.layout('Workspace.TNotebook.Tab', [])
         style.configure('Workspace.TNotebook', background=surface)
@@ -1162,7 +1168,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         parent.columnconfigure(1, weight=1)
         parent.rowconfigure(1, weight=0)
         
-        data_tabs = ttk.Notebook(parent)
+        data_tabs = ttk.Notebook(parent, style='Data.TNotebook')
         data_tabs.grid(row=0, column=0, columnspan=2, sticky='nsew', padx=6, pady=6)
         parent.rowconfigure(0, weight=1)
         products_page = ttk.Frame(data_tabs, style='Card.TFrame')
@@ -1234,6 +1240,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         product_actions = ttk.Frame(frame_prod, padding=(8, 3))
         product_actions.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 8))
         ttk.Button(product_actions, text='粘贴导入商品', command=paste_from_excel).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(product_actions, text='导入商品Excel', command=lambda: self.import_excel('products')).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(product_actions, text='变更记录', command=self.show_product_import_history).pack(side=tk.LEFT)
         delete_product_button = ttk.Button(product_actions, text='删除选中商品', command=delete_product, state='disabled')
         delete_product_button.pack(side=tk.RIGHT)
@@ -1280,10 +1287,14 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
         frame_buyer = ttk.Frame(buyers_page, style="Card.TFrame")
         frame_buyer.grid(row=0, column=0, rowspan=2, padx=10, pady=10, sticky="nsew")
-        ttk.Label(frame_buyer, text="买家档案库 (主子账号管理)", style="Title.TLabel").pack(anchor="w", pady=10, padx=10)
-        
-        search_b_frame = tk.Frame(frame_buyer, background="#FFFFFF")
-        search_b_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
+        account_tools = ttk.Frame(frame_buyer, style='Card.TFrame')
+        account_tools.pack(fill=tk.X, padx=10, pady=(10, 4))
+        account_tools.columnconfigure(1, weight=1)
+        account_forms = ttk.Frame(account_tools, style='Card.TFrame')
+        account_forms.grid(row=0, column=0, sticky='nw')
+        ttk.Label(account_forms, text="买家档案库 (主子账号管理)", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+        search_b_frame = tk.Frame(account_forms, background="#FFFFFF")
+        search_b_frame.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(search_b_frame, text="定位客户", background="#FFFFFF").pack(side=tk.LEFT)
         self.search_buyer_data_entry = ttk.Combobox(search_b_frame, width=36, font=self.custom_font)
         self.search_buyer_data_entry.pack(side=tk.LEFT, padx=(8, 12))
@@ -1291,8 +1302,20 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.search_buyer_data_entry.bind("<<ComboboxSelected>>", self.locate_data_buyer)
         self.search_buyer_data_entry.bind("<Return>", self.locate_data_buyer)
 
-        bind_frame = ttk.Frame(frame_buyer, style='Card.TFrame')
-        bind_frame.pack(fill=tk.X, padx=10, pady=(0, 5))
+        bind_frame = ttk.Frame(account_forms, style='Card.TFrame')
+        bind_frame.pack(fill=tk.X, pady=(0, 4))
+        linked_frame = ttk.Frame(account_tools, style='Card.TFrame')
+        linked_frame.grid(row=0, column=1, sticky='new', padx=(16, 0))
+        ttk.Label(linked_frame, text='已绑定账号', style='Muted.Card.TLabel').pack(anchor='w')
+        self.linked_accounts = ttk.Treeview(linked_frame, columns=('master', 'child'), show='headings', height=4)
+        for column, label in (('master', '主账号'), ('child', '关联账号')):
+            self.linked_accounts.heading(column, text=label)
+            self.linked_accounts.column(column, width=130, minwidth=60)
+        linked_scroll = ttk.Scrollbar(linked_frame, orient='vertical', command=self.linked_accounts.yview)
+        self.linked_accounts.configure(yscrollcommand=linked_scroll.set)
+        linked_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.linked_accounts.pack(fill=tk.X, expand=True)
+        self.linked_accounts_empty = ttk.Label(linked_frame, text='暂无已绑定账号', style='Muted.Card.TLabel')
         ttk.Label(bind_frame, text='账号关联', font=(self.font_family, 10, 'bold')).grid(row=0, column=0, sticky='w', padx=(0, 15))
         ttk.Label(bind_frame, text='要关联的客户编号').grid(row=0, column=1, sticky='w')
         ent_child_id = ttk.Entry(bind_frame, width=10)
@@ -1301,8 +1324,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         ent_master_id = ttk.Entry(bind_frame, width=10)
         ent_master_id.grid(row=0, column=4, padx=(5, 10))
 
-        rename_frame = ttk.Frame(frame_buyer, style='Card.TFrame')
-        rename_frame.pack(fill=tk.X, padx=10, pady=(0, 4))
+        rename_frame = ttk.Frame(account_forms, style='Card.TFrame')
+        rename_frame.pack(fill=tk.X)
         ttk.Label(rename_frame, text='客户改名', font=(self.font_family, 10, 'bold')).grid(row=0, column=0, sticky='w', padx=(0, 15))
         ttk.Label(rename_frame, text='客户编号').grid(row=0, column=1, sticky='w')
         ent_rename_id = ttk.Entry(rename_frame, width=10)
@@ -1535,17 +1558,25 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             query = f"SELECT buyer_id,buyer_name,master_id FROM buyers ORDER BY CAST(buyer_id AS INTEGER) {order_dir}, buyer_id {order_dir}"
             rows = conn.execute(query).fetchall()
         groups = Counter(row[2] for row in rows)
+        names = {code: name for code, name, _ in rows}
+        self.linked_accounts.delete(*self.linked_accounts.get_children())
+        self.linked_accounts_empty.pack_forget()
         backgrounds = self.preferences.assign_buyer_group_backgrounds(
             master for master, count in groups.items() if count > 1
         )
         for row in rows:
             master = row[2]
+            code, name, _ = row
+            if code != master and master in names:
+                self.linked_accounts.insert('', 'end', values=(f'{master} | {names[master]}', f'{code} | {name}'))
             if groups[master] < 2:
                 self.tree_buyer.insert('', 'end', values=row)
                 continue
             tag = f'linked_{master}'
             self.tree_buyer.tag_configure(tag, background=backgrounds[master])
             self.tree_buyer.insert('', 'end', values=row, tags=(tag,))
+        if not self.linked_accounts.get_children():
+            self.linked_accounts_empty.pack(anchor='w')
     
 
 
@@ -1786,7 +1817,6 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         bar.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=8)
         ttk.Button(bar, text="新增客户 / 粘贴客户", command=lambda: self.import_records("customers")).pack(side=tk.LEFT)
         ttk.Button(bar, text="导入客户Excel", command=lambda: self.import_excel("customers")).pack(side=tk.LEFT, padx=5)
-        ttk.Button(bar, text="导入商品Excel", command=lambda: self.import_excel("products")).pack(side=tk.LEFT)
         ttk.Button(bar, text="变更记录", command=self.show_customer_name_changes).pack(side=tk.LEFT, padx=5)
         return bar
 

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import zipfile
 from decimal import Decimal, InvalidOperation
@@ -12,7 +13,7 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
-def read_xlsx(path):
+def read_xlsx(path, *, columns=None, skip_first_row=False, price_column=None):
     with zipfile.ZipFile(path) as book:
         if sum(i.file_size for i in book.infolist()) > 20_000_000:
             raise ValueError("工作簿解压后超过20MB")
@@ -30,9 +31,14 @@ def read_xlsx(path):
         target = target.lstrip("/") if target.startswith("/") else "xl/" + target
         result = []
         for row in ET.fromstring(book.read(target)).findall("m:sheetData/m:row", NS):
+            number = int(row.attrib["r"])
+            if skip_first_row and number == 1:
+                continue
             cells = {}
             for c in row.findall("m:c", NS):
                 col = re.sub(r"\d", "", c.attrib["r"])
+                if columns is not None and col not in columns:
+                    continue
                 if c.find("m:f", NS) is not None:
                     raise ValueError(f"{c.attrib['r']}含公式，请先转为明确值")
                 value = c.findtext("m:v", "", NS)
@@ -42,23 +48,41 @@ def read_xlsx(path):
                     value = "".join(t.text or "" for t in c.findall(".//m:t", NS))
                 elif c.attrib.get("t") in ("e", "b"):
                     raise ValueError(f"{c.attrib['r']}含错误或布尔值")
+                elif col == price_column and c.attrib.get("t", "n") == "n":
+                    value = normalize_excel_price(value)
                 cells[col] = value
             if any(str(v).strip() for v in cells.values()):
-                result.append((int(row.attrib["r"]), cells))
+                result.append((number, cells))
         return sheet.attrib["name"], result
+
+
+def normalize_excel_price(value):
+    try:
+        price = Decimal(value)
+    except InvalidOperation:
+        return value
+    if price.is_finite() and 0 <= price <= 1_000_000:
+        nearest_cent = price.quantize(Decimal('0.01'))
+        # Excel numeric cells serialize binary doubles, sometimes with a tail.
+        if abs(price - nearest_cent) <= Decimal(str(math.ulp(float(price)))):
+            return str(nearest_cent)
+    return value
 
 
 from .text_fields import single_line
 
 
 def normalize(path, kind):
-    sheet, source = read_xlsx(path)
+    products = kind == 'products'
+    sheet, source = read_xlsx(path, columns=('A', 'B', 'C') if products else None,
+                              skip_first_row=products, price_column='C' if products else None)
     source = [(number, {column: single_line(value) for column, value in cells.items()})
               for number, cells in source]
     first = source[0][1] if source else {}
-    header_skipped = bool(source and ((kind=='customers' and first.get('A') in ('昵称','客户名称','客户昵称','名称') and first.get('B') in ('编号','客户编号')) or (kind=='products' and first.get('A') in ('商品编号','编号') and first.get('B') in ('商品名称','名称') and first.get('C') in ('商品价格','单价','价格'))))
-    if header_skipped:
+    customer_header = kind == 'customers' and first.get('A') in ('昵称','客户名称','客户昵称','名称') and first.get('B') in ('编号','客户编号')
+    if customer_header:
         source = source[1:]
+    header_skipped = products or customer_header
     rows, errors, seen = [], [], set()
     for number, cells in source:
         code = cells.get("A" if kind == "products" else "B", "").strip()

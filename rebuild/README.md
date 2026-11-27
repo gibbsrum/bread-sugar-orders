@@ -4,7 +4,7 @@
 
 发新版时，更新 `rebuild/version.py`，执行 `rebuild\windows\build.cmd`，待全量测试和打包自检通过后，将源码提交及 `v<版本号>` 标签推送到 GitHub。把用户可见的改动和验证结果写在发版提交正文中。Windows ZIP 和 SHA256 生成在 `releases/`，安装包完整解压后从 `Launch-Production.cmd` 启动。
 
-未上线改动使用 `rebuild\windows\preview.cmd` 离线体验。预览版构建通过后只生成本地 EXE，不生成正式安装包。
+未上线改动使用 `启动界面预览.cmd` 离线体验。预览版构建通过后只生成本地 EXE，不生成正式安装包。
 
 以下为重构阶段的历史说明。
 
@@ -26,4 +26,4 @@
 
 第四阶段已完成自动可读本地备份、批量导入事务、发货与账号关联约束、明细移除恢复。详见 [第四阶段验收](../docs/重构第四阶段验收.md)。顶部“本地备份”可生成、验证并打开离线查看页面。
 
-第五阶段已准备独立Windows构建包与交接材料：[Windows接续操作](../docs/重构Windows接续操作.md)。Windows执行 `rebuild\windows\build.cmd`，本地模拟预览执行 `rebuild\windows\preview.cmd`；尚未在Windows生成EXE。
+第五阶段已准备独立Windows构建包与交接材料：[Windows接续操作](../docs/重构Windows接续操作.md)。Windows执行 `rebuild\windows\build.cmd`，本地模拟预览执行 `启动界面预览.cmd`；尚未在Windows生成EXE。

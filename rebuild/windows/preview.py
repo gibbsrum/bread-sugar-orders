@@ -1,6 +1,4 @@
-"""从正式库创建离线测试基线，并在独立副本上运行当前源码。"""
-import argparse
-import os
+"""在局域网测试基线的独立副本上离线运行当前源码。"""
 import sqlite3
 import subprocess
 import sys
@@ -19,27 +17,9 @@ def copy_database(origin, destination):
             raise RuntimeError('测试副本未通过 SQLite 完整性检查')
 
 
-def refresh_snapshot():
-    production = Path(os.environ['LOCALAPPDATA']) / 'BreadSugar/RebuildProduction/orders.db'
-    if not production.is_file():
-        raise FileNotFoundError(f'找不到正式数据库：{production}')
-    SEED.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=SEED.parent) as folder:
-        staging = Path(folder) / SEED.name
-        copy_database(production, staging)
-        staging.replace(SEED)
-    print('已更新本地测试基线：', SEED)
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--refresh-snapshot', action='store_true', help='只刷新测试基线，不启动界面')
-    args = parser.parse_args()
-    if args.refresh_snapshot:
-        refresh_snapshot()
-        return
     if not SEED.is_file():
-        parser.error('缺少测试基线，请先用 preview.cmd --refresh-snapshot 创建')
+        raise FileNotFoundError(f'缺少局域网离线测试基线：{SEED}')
     folder = Path(tempfile.mkdtemp(prefix='BreadSugar-Rebuild-Preview-'))
     database = folder / 'preview.db'
     copy_database(SEED, database)
