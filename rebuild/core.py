@@ -281,7 +281,7 @@ class DatabaseManager(BusinessRules):
     def product_import_history(self):
         with self.get_conn() as conn:
             return conn.execute('''SELECT prod_id,recorded_at,old_name,new_name,old_price_cents,new_price_cents,updated_orders
-                FROM product_import_history ORDER BY id DESC''').fetchall()
+                FROM product_import_history ORDER BY recorded_at DESC, id DESC''').fetchall()
 
     def sync_status(self):
         with self.get_conn() as conn:

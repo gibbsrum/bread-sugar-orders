@@ -50,8 +50,14 @@ def exercise(primary, secondary, configs):
     other = LanConnection(configs['secondary'])
     assert main.run(primary, '启动')
     assert not other.run(secondary, '启动')
+    # A pre-upgrade local history row may reuse an ID already used by the host.
+    with secondary.get_conn() as conn:
+        conn.execute('INSERT INTO product_import_history VALUES(?,?,?,?,?,?,?,?)',
+                     (1, 'OLD01', '2026-11-20T12:00:00', 'Old name', 'New name', 500, 600, 0))
     primary.save_product('TEST01', 'LAN test', '12.35')
     primary.save_buyer('990001', 'Test buyer')
+    primary.import_records([{'code':'TEST01','name':'Updated product','price_cents':1235}], 'products')
+    primary.import_records([{'code':'990001','name':'Updated buyer'}], 'customers')
     primary.add_order('990001', 'TEST01', 820, 'LAN test')
     with patch.object(main, 'call', side_effect=TimeoutError('LAN disconnected')):
         assert_timeout(main, primary)
@@ -67,9 +73,13 @@ def exercise(primary, secondary, configs):
     assert other.run(secondary, '启动')
     with secondary.get_conn() as conn:
         assert conn.execute('SELECT price_cents FROM orders').fetchall() == [(820,)]
+        assert conn.execute('SELECT old_name,new_name FROM buyer_history_log').fetchall() == [('Test buyer','Updated buyer')]
+        assert conn.execute('SELECT old_name,new_name FROM product_import_history ORDER BY id').fetchall() == [
+            ('LAN test','Updated product'), ('Old name','New name')]
     other.run(secondary, '退出')
     restarted = LanConnection(configs['primary'])
     assert restarted.run(primary, '启动')
+    assert len(primary.product_import_history()) == 2
     restarted.run(primary, '退出')
     print('PASS: HTTPS, exclusivity, offline exit, lost reply, restart and order recovery')
 

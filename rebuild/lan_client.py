@@ -56,7 +56,7 @@ class LanConnection:
                 ticket = secrets.token_hex(32)
                 conn.execute('UPDATE lan_session SET ticket=? WHERE id=1', (ticket,))
             if base is not None and pending is None and context == '退出':
-                pending = encode(validate(export(conn)))
+                pending = encode(validate(export(conn, include_product_history=True)))
                 conn.execute('UPDATE lan_session SET pending=? WHERE id=1', (pending,))
 
         if pending is not None:
@@ -82,7 +82,7 @@ class LanConnection:
         snapshot = validate(result['snapshot'])
         with db.get_conn() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            replace(conn, snapshot)
+            replace(conn, snapshot, merge_product_history=True)
             if writable:
                 conn.execute('UPDATE lan_session SET base=?,baseline=? WHERE id=1', (revision, encode(snapshot)))
         return writable

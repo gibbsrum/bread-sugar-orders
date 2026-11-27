@@ -69,11 +69,17 @@ class HandoffStore:
                 if receipt[:3] != (owner, base_revision, digest):
                     raise HandoffConflict('重试内容与已确认的交接不一致')
                 return receipt[3]
-            revision, holder, active = db.execute(
-                'SELECT revision, owner, ticket FROM head WHERE id=1'
+            revision, holder, active, previous = db.execute(
+                'SELECT revision, owner, ticket, content FROM head WHERE id=1'
             ).fetchone()
             if holder != owner or active != ticket or revision != base_revision:
                 raise HandoffConflict('录单权或基础版本已变化，已拒绝覆盖')
+            if content is not None:
+                incoming = json.loads(content)
+                previous_history = json.loads(previous)['tables'].get('product_import_history')
+                if previous_history and 'product_import_history' not in incoming['tables']:
+                    incoming['tables']['product_import_history'] = previous_history
+                    content = self._encode(incoming)
             next_revision = revision + (content is not None)
             db.execute('UPDATE head SET revision=?, content=COALESCE(?,content), owner=NULL, ticket=NULL WHERE id=1',
                        (next_revision, content))

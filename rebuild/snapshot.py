@@ -1,6 +1,7 @@
 """确定格式的业务快照；不包含本机凭据或同步状态。"""
 import hashlib
 import json
+from collections import Counter
 from datetime import datetime
 from .core import classify, cents
 
@@ -12,6 +13,8 @@ TABLES = {
     'buyer_history_log': ('log_id', 'buyer_id', 'old_name', 'new_name', 'modify_time'),
 }
 MAX_BYTES = 128 * 131072
+PRODUCT_HISTORY = ('id', 'prod_id', 'recorded_at', 'old_name', 'new_name',
+                   'old_price_cents', 'new_price_cents', 'updated_orders')
 
 
 def encode(doc):
@@ -32,10 +35,12 @@ def validate(doc):
         doc['tables']['orders'] = [list(row) + [row[6], ''] for row in old_orders]
         doc['tables']['entry_audit'] = []
         doc['format'] = 2
-    if not isinstance(doc, dict) or doc.get('format') != 2 or not isinstance(doc.get('tables'), dict) or set(doc['tables']) != set(TABLES):
+    if not isinstance(doc, dict) or doc.get('format') != 2 or not isinstance(doc.get('tables'), dict) or set(doc['tables']) - {'product_import_history'} != set(TABLES):
         raise ValueError('云端快照格式不兼容')
     tables = doc['tables']
-    for name, columns in TABLES.items():
+    for name, columns in (TABLES | {'product_import_history': PRODUCT_HISTORY}).items():
+        if name not in tables:
+            continue
         rows = tables[name]
         if not isinstance(rows, list) or len(rows) > 100000 or any(not isinstance(r, (list, tuple)) or len(r) != len(columns) for r in rows):
             raise ValueError('云端快照表结构错误')
@@ -78,6 +83,13 @@ def validate(doc):
         integer(id_, 1); string(old); string(new); timestamp(stamp)
         if buyer not in bs:
             raise ValueError('客户历史关联错误')
+    history = tables.get('product_import_history', [])
+    unique(history)
+    for id_, code, stamp, old, new, old_price, new_price, updated in history:
+        integer(id_, 1); string(code); timestamp(stamp); string(old); string(new)
+        integer(old_price); integer(new_price); integer(updated)
+        if classify(code)[0] != 'product' or max(old_price, new_price) > 100000000:
+            raise ValueError('商品导入历史有无效编号或价格')
     unique(tables['entry_audit'])
     for id_, action, order, payload, stamp in tables['entry_audit']:
         integer(id_, 1); integer(order, 1); timestamp(stamp)
@@ -89,16 +101,35 @@ def validate(doc):
     return doc
 
 
-def export(conn):
-    return {'format': 2, 'tables': {name: [list(r) for r in conn.execute(f"SELECT {','.join(columns)} FROM {name} ORDER BY {columns[0]}")]
-                                    for name, columns in TABLES.items()}}
+def export(conn, *, include_product_history=False):
+    tables = {name: [list(r) for r in conn.execute(f"SELECT {','.join(columns)} FROM {name} ORDER BY {columns[0]}")]
+              for name, columns in TABLES.items()}
+    if include_product_history:
+        history = [list(row) for row in conn.execute(
+            f"SELECT {','.join(PRODUCT_HISTORY)} FROM product_import_history ORDER BY id")]
+        if history:
+            tables['product_import_history'] = history
+    return {'format': 2, 'tables': tables}
 
 
-def replace(conn, doc):
+def replace(conn, doc, *, merge_product_history=False):
     doc = validate(doc)
     for name in ('entry_audit', 'orders', 'buyer_history_log', 'buyers', 'products'):
         conn.execute(f'DELETE FROM {name}')
     for name, columns in TABLES.items():
         conn.executemany(f"INSERT INTO {name}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", doc['tables'][name])
+    if merge_product_history and 'product_import_history' in doc['tables']:
+        remote = doc['tables']['product_import_history']
+        local = list(conn.execute(
+            f"SELECT {','.join(PRODUCT_HISTORY[1:])} FROM product_import_history ORDER BY id"))
+        known = Counter(tuple(row[1:]) for row in remote)
+        conn.execute('DELETE FROM product_import_history')
+        conn.executemany('INSERT INTO product_import_history VALUES(?,?,?,?,?,?,?,?)', remote)
+        for row in local:
+            if known[tuple(row)]:
+                known[tuple(row)] -= 1
+            else:
+                conn.execute(
+                    f"INSERT INTO product_import_history({','.join(PRODUCT_HISTORY[1:])}) VALUES(?,?,?,?,?,?,?)", row)
     if conn.execute('PRAGMA foreign_key_check').fetchall():
         raise ValueError('下载数据外键校验失败，已取消替换')
