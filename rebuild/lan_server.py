@@ -1,5 +1,6 @@
 """Authenticated HTTPS endpoint for the LAN handoff store."""
 import json
+import logging
 import secrets
 import ssl
 import argparse
@@ -21,6 +22,9 @@ def create_server(address, store, credentials, tls):
     credentials = {device: value.encode('ascii') for device, value in credentials.items()}
 
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            logging.getLogger(__name__).info('%s - %s', self.address_string(), format % args)
+
         def setup(self):
             self.request.settimeout(10)
             super().setup()
@@ -82,6 +86,8 @@ def main():
     config_path = args.config.resolve()
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
     root = config_path.parent
+    logging.basicConfig(filename=root / 'server.log', encoding='utf-8',
+                        level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     seed = json.loads((root / config['seed']).read_text(encoding='utf-8-sig'))
     store = HandoffStore(root / config['database'], seed)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -89,7 +95,7 @@ def main():
     tls.load_cert_chain(root / config['certificate'], root / config['private_key'])
     address = (config.get('bind', '127.0.0.1'), config['port'])
     with create_server(address, store, config['devices'], tls) as server:
-        print(f'LAN handoff listening on {address[0]}:{server.server_port}', flush=True)
+        logging.getLogger(__name__).info('LAN handoff listening on %s:%s', address[0], server.server_port)
         server.serve_forever()
 
 
