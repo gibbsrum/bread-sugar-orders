@@ -11,14 +11,14 @@ from .time_display import BEIJING
 POLICY = '最近24小时全部保留；14天内每天一份；56天内每周一份；至少保留最近三份。手动备份同样适用。'
 
 
-def retention_candidates(root, now, protected=()):
+def retention_candidates(root, now, protected=(), shop="bread"):
     verified = []
     for folder in root.iterdir():
         if (not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}', folder.name)
                 or folder.is_symlink() or folder.is_junction() or not folder.is_dir()):
             continue
         try:
-            manifest = verify_bundle(folder)
+            manifest = verify_bundle(folder, shop)
             children = list(folder.iterdir())
             if {p.name for p in children} != {*manifest['files'], 'manifest.json'}:
                 continue
@@ -53,8 +53,8 @@ def retention_candidates(root, now, protected=()):
     return candidates
 
 
-def prune_backups(root, now, protected=()):
-    candidates = retention_candidates(root, now, protected)
+def prune_backups(root, now, protected=(), shop="bread"):
+    candidates = retention_candidates(root, now, protected, shop)
     for folder, _ in candidates:
         if folder.resolve().parent != root or folder.is_symlink() or folder.is_junction():
             raise RuntimeError('备份路径已变化，已停止清理')

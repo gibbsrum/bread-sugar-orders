@@ -9,7 +9,9 @@ from .snapshot import MAX_BYTES, encode, export, replace, validate
 
 
 class LanConnection:
-    def __init__(self, path):
+    def __init__(self, path, shop="bread"):
+        from .shops import ROUTES
+        self.prefix = ROUTES[shop]
         path = Path(path).resolve()
         config = json.loads(path.read_text(encoding='utf-8'))
         self.host, self.port = config['host'], config['port']
@@ -19,7 +21,7 @@ class LanConnection:
     def call(self, route, payload):
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=10, context=self.tls)
         try:
-            conn.request('POST', route, encode(payload), {
+            conn.request('POST', self.prefix + route, encode(payload), {
                 'Authorization': 'Bearer ' + self.token, 'X-Device-ID': self.device,
                 'Content-Type': 'application/json',
             })

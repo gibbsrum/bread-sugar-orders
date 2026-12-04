@@ -264,5 +264,5 @@ class ScanTools:
             for sequence in self._key_bindings: self.unbind(sequence)
             self.configure_actions()
             dialog.destroy(); self.scan_entry.focus_set()
-        ttk.Button(form, text='试听', command=lambda: self.speech.say('店铺一，语音试听', rate.get(), volume.get())).grid(row=10, column=0, pady=12)
+        ttk.Button(form, text='试听', command=lambda: self.speech.say(self.db.shop_name + '，语音试听', rate.get(), volume.get())).grid(row=10, column=0, pady=12)
         ttk.Button(form, text='保存设置', style='Primary.TButton', command=save).grid(row=10, column=1, pady=12)

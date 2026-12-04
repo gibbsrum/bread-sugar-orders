@@ -30,6 +30,9 @@ def main():
         z.write(ROOT / 'docs' / '局域网版升级.md', '局域网版升级.md')
         z.writestr('VERSION.txt', f'{VERSION}\n')
         z.writestr('BreadSugarRebuild/lan-production.mode', 'production\n')
+        for shop, argument in [('店铺一', ''), ('店铺二', ' --shop juanjuan')]:
+            z.writestr('BreadSugarRebuild/' + shop + '.cmd',
+                       '@echo off\r\nstart "" "%~dp0BreadSugarRebuild.exe"' + argument + '\r\n')
         for path in sorted(folder.rglob('*')):
             if path.is_file():
                 z.write(path, Path(folder.name) / path.relative_to(folder))

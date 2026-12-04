@@ -25,13 +25,13 @@ from .version import VERSION
 
 
 class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
-    def __init__(self, db_path, local_demo=False, connection=None, local_only=False):
+    def __init__(self, db_path, local_demo=False, connection=None, local_only=False, shop="bread"):
         super().__init__()
         self.sync_gate = SyncGate()
         self.local_demo = local_demo
         self.local_only = local_only
         self.shipping_reminder_shown = False
-        self.db = DatabaseManager(db_path)
+        self.db = DatabaseManager(db_path, shop)
         self.preferences = Preferences(Path(db_path).parent / 'preferences.json')
         self.speech = Speech()
         self.runtime_log = RuntimeLog(Path(db_path).parent / 'runtime-log.sqlite3')
@@ -47,7 +47,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         from .sync_ui import SyncUI
         self.sync_ui = SyncUI(self, connection)
         self._disabled_widgets = {}
-        self.title(f"店铺一 · 订单管理 v{VERSION}")
+        self.title(f"{self.db.shop_name} · 订单管理 v{VERSION}")
         if platform.system() == "Windows":
             self.iconbitmap(default=str(Path(__file__).with_name("windows") / "bread.ico"))
         self.geometry("1240x840")
@@ -96,7 +96,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def build_global_header(self):
         toolbar = ttk.Frame(self, style='Card.TFrame', padding=(22, 6))
         toolbar.pack(fill=tk.X)
-        ttk.Label(toolbar, text='店铺一', style='Brand.TLabel', font=(self.font_family, 14, 'bold')).pack(side=tk.LEFT)
+        ttk.Label(toolbar, text=self.db.shop_name, style='Brand.TLabel', font=(self.font_family, 14, 'bold')).pack(side=tk.LEFT)
         ttk.Label(toolbar, text='订单管理', style='Muted.Card.TLabel').pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text='本地备份', command=self.backup_panel).pack(side=tk.RIGHT, padx=(0, 8))
         ttk.Button(toolbar, text='运行日志', command=lambda: show_runtime_log(self)).pack(side=tk.RIGHT, padx=(0, 8))
@@ -704,7 +704,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.batch_cbox.set("未发货")
         self.batch_cbox.bind("<<ComboboxSelected>>", lambda e: self.load_checkout_data())
         
-        ttk.Button(ctrl_frame, text="刷新", style="Secondary.TButton", command=self.load_checkout_data).pack(side=tk.LEFT, padx=5)
+        refresh_border = tk.Frame(ctrl_frame, background="#817A95", padx=1, pady=1)
+        refresh_border.pack(side=tk.LEFT, padx=5)
+        ttk.Button(refresh_border, text="刷新", style="Secondary.TButton", command=self.load_checkout_data).pack()
         ttk.Button(ctrl_frame, text="最近发货", command=self.show_recent_shipments).pack(side=tk.RIGHT)
         
         ttk.Label(ctrl_frame, text="筐底¥:", background="#FFFFFF").pack(side=tk.LEFT, padx=(10, 2))
@@ -758,6 +760,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         bottom_frame.grid(row=3, column=0, padx=20, pady=(0,12), sticky="ew")
         
         self.lbl_order_stats = ttk.Label(bottom_frame, text="📦 统计中...", font=(self.font_family, 13, "bold"), foreground="#405E57", background="#FFFFFF")
+        self.lbl_selected = ttk.Label(bottom_frame, text="已勾选 0 件 · 合计 ¥0.00", foreground="#5142A5", background="#FFFFFF", font=(self.font_family, 13, "bold"))
+        self.lbl_selected.pack(side=tk.RIGHT, padx=8)
         self.lbl_order_stats.pack(anchor=tk.W)
         
         self.lbl_total = ttk.Label(bottom_frame, text="应付总计：¥ 0.00", font=(self.font_family, 15, "bold"), foreground="#9F483D", background="#FFFFFF")
@@ -812,6 +816,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
     def check_header_status(self):
         """联动网关：动态更新表头全选UI状态"""
+        count = amount = 0
         all_checked = True
         has_unshipped = False
         for item in self.tree_checkout.get_children():
@@ -820,7 +825,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 has_unshipped = True
                 if vals[0] == "☐":
                     all_checked = False
-                    break
+                else:
+                    count += 1
+                    amount += cents(vals[5])
+        self.lbl_selected.configure(text=f"已勾选 {count} 件 · 合计 ¥{amount/100:.2f}")
         self.tree_checkout.heading("check", text="☑ 全选" if (has_unshipped and all_checked) else "☐ 全选")
 
     def toggle_all_checks(self):
@@ -834,7 +842,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             if vals[7] == "未发货":
                 vals[0] = target_status
                 self.tree_checkout.item(item, values=vals)
-        self.tree_checkout.heading("check", text=f"{target_status} 全选")
+        self.check_header_status()
 
 
 
@@ -927,6 +935,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             ).fetchall()
             self.tree_checkout.delete(*self.tree_checkout.get_children())
             self.checkout_check_anchor = None
+            self.lbl_selected.configure(text="已勾选 0 件 · 合计 ¥0.00")
             self.tree_checkout.heading("check", text="☐ 全选") # 数据刷新时重置表头状态
                 
             for r in res:
@@ -1035,10 +1044,10 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
 
         preview_win = tk.Toplevel(self)
         preview_win.title("🧾 纯文本小票预览")
-        preview_win.geometry("380x550")
+        preview_win.withdraw()
         preview_win.configure(bg="#F4F5F4")
         preview_win.transient(self)
-        preview_win.grab_set()
+
 
         txt = tk.Text(preview_win, font=("Courier", 13), bg="#FFFFFF", relief="flat", padx=15, pady=15)
         txt.insert("1.0", receipt_text)
@@ -1052,6 +1061,13 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             preview_win.destroy()
 
         ttk.Button(preview_win, text="📋 一键复制纯文本并关闭", style="Primary.TButton", command=copy_to_clipboard).pack(pady=(0, 20), padx=20, fill=tk.X)
+
+        self.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - 380) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - 550) // 2
+        preview_win.geometry(f"380x550+{x}+{y}")
+        preview_win.deiconify()
+        preview_win.grab_set()
 
     def preview_receipt_html(self):
         """模式 B：生成高级视觉网页小票 (保持上一版的最优排版)"""
@@ -1116,7 +1132,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 <div class="decor decor-3">✨</div><div class="decor decor-4">🎉</div>
                 <div class="receipt-inner">
                     <div class="header">
-                        <div class="shop-name">店铺一</div>
+                        <div class="shop-name">{self.db.shop_name if self.db.shop == "juanjuan" else "店铺一"}</div>
                         <div class="sub-title">✨ 购物对账单 ✨</div>
                         <div class="date-info">{now_str}</div>
                     </div>

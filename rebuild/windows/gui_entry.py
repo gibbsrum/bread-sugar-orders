@@ -7,7 +7,24 @@ def launch():
     from rebuild.__main__ import main
 
     exe = Path(sys.executable)
-    if not getattr(sys, 'frozen', False) or not exe.with_name('lan-production.mode').is_file() or len(sys.argv) != 1:
+    if getattr(sys, 'frozen', False) and exe.with_name('dual-shop-test.mode').is_file():
+        from rebuild.shops import NAMES
+        from rebuild.ui import OMSApp
+        from tkinter import messagebox
+        shop = 'bread' if len(sys.argv) == 1 else (
+            sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == '--shop' else None)
+        if shop not in NAMES:
+            messagebox.showerror('双店测试版', '测试启动参数无效')
+            return
+        database = exe.parent / 'test-data' / shop / 'orders.db'
+        if not database.is_file():
+            messagebox.showerror('双店测试版', '找不到该店的测试数据库副本')
+            return
+        app = OMSApp(database, local_only=True, shop=shop)
+        app.title(f'【离线测试】{app.title()}')
+        app.mainloop()
+        return
+    if not getattr(sys, 'frozen', False) or not exe.with_name('lan-production.mode').is_file() or sys.argv[1:] not in ([], ['--shop', 'juanjuan']):
         main()
         return
     try:
@@ -19,6 +36,8 @@ def launch():
         else:
             config = appdata / 'LanProduction' / 'primary.json'
             data = appdata / 'LanPrimaryClient'
+        if sys.argv[1:]:
+            data = data / 'juanjuan'
         if not config.is_file():
             raise ValueError('找不到局域网配置。主机需要已配置的局域网服务，副机需将 secondary.json 和 certificate.pem 放在 EXE 旁边。')
         data.mkdir(parents=True, exist_ok=True)

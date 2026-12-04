@@ -73,11 +73,11 @@ def create_bundle(db, destination, reason='自动', clock=None):
         shown = display_time(stamp)
         content = f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'">
-<title>店铺一 · 本地备份</title><style>
+<title>{db.shop_name} · 本地备份</title><style>
 body{{margin:0;background:#f4f5f2;color:#293d34;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}}main{{max-width:1400px;margin:auto;padding:32px}}h1{{margin:0}}.card,section{{background:white;padding:24px;margin:20px 0;border-radius:12px}}nav a{{display:inline-block;padding:6px 16px;color:#356450}}.scroll{{overflow:auto;max-height:65vh}}table{{border-collapse:collapse;width:100%;white-space:pre-wrap;overflow-wrap:anywhere}}th,td{{border-bottom:1px solid #e4e9e2;padding:10px;text-align:left;vertical-align:top;min-width:80px}}th{{position:sticky;top:0;background:#edf3ec}}small{{color:#637167}}.amount{{font-size:24px;font-weight:700}}
-</style><main><h1>店铺一 · 本地备份</h1><small>完全离线可读 · 不会连接云端或修改数据</small><div class="card">备份时间：{html.escape(shown)}<br>购买明细：{counts['orders']} 件<br><span class="amount">商品成交金额：¥{total/100:.2f}</span><br>最近上传成功：{html.escape(display_time(sync['last_upload'], '从未'))}<br>最近下载成功：{html.escape(display_time(sync['last_download'], '从未'))}<br>云端版本：{sync['cloud_revision']} · 本地待上传变更：{sync['local_revision']-sync['uploaded_revision']}<p>可使用浏览器查找（Ctrl+F / ⌘F）核对名称与编号。金额列以元显示。CSV对纯数字编号加前导单引号，防止Excel丢失前导零；本页显示原始编号。</p></div><nav>{links}</nav>{''.join(sections)}</main></html>'''
+</style><main><h1>{db.shop_name} · 本地备份</h1><small>完全离线可读 · 不会连接云端或修改数据</small><div class="card">备份时间：{html.escape(shown)}<br>购买明细：{counts['orders']} 件<br><span class="amount">商品成交金额：¥{total/100:.2f}</span><br>最近上传成功：{html.escape(display_time(sync['last_upload'], '从未'))}<br>最近下载成功：{html.escape(display_time(sync['last_download'], '从未'))}<br>云端版本：{sync['cloud_revision']} · 本地待上传变更：{sync['local_revision']-sync['uploaded_revision']}<p>可使用浏览器查找（Ctrl+F / ⌘F）核对名称与编号。金额列以元显示。CSV对纯数字编号加前导单引号，防止Excel丢失前导零；本页显示原始编号。</p></div><nav>{links}</nav>{''.join(sections)}</main></html>'''
         (staging/VIEW_FILE).write_text(content, encoding='utf-8'); files.append(VIEW_FILE)
-        manifest = {'format':1,'created_at':stamp.isoformat(),'reason':reason,'counts':counts,'total_cents':total,
+        manifest = {'shop':db.shop,'shop_name':db.shop_name,'format':1,'created_at':stamp.isoformat(),'reason':reason,'counts':counts,'total_cents':total,
                     'sync':sync,'files':{name:digest(staging/name) for name in files}}
         (staging/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
         verify_bundle(staging)
@@ -88,9 +88,11 @@ body{{margin:0;background:#f4f5f2;color:#293d34;font:15px/1.6 system-ui,"Microso
         raise
 
 
-def verify_bundle(folder):
+def verify_bundle(folder, shop=None):
     folder = Path(folder)
     manifest = json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    if shop is not None and manifest.get('shop', 'bread') != shop:
+        raise ValueError('备份所属店铺与当前店铺不一致')
     expected = {DB_FILE, VIEW_FILE} | {labels[0]+'.csv' for labels in LABELS.values()}
     if manifest.get('format') != 1 or set(manifest.get('files',{})) != expected:
         raise ValueError('备份清单结构错误')

@@ -41,9 +41,20 @@ class TransactionConnection(sqlite3.Connection):
 
 
 class DatabaseManager(BusinessRules):
-    def __init__(self, db_name):
+    def __init__(self, db_name, shop="bread"):
+        from .shops import NAMES
+        self.shop = shop
+        self.shop_name = NAMES[shop]
         self.db_name = str(Path(db_name).resolve())
         Path(self.db_name).parent.mkdir(parents=True, exist_ok=True)
+        with self.get_conn() as conn:
+            identity = conn.execute('PRAGMA application_id').fetchone()[0]
+            expected = 1247104586 if shop == 'juanjuan' else 0
+            if identity != expected:
+                empty = not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                if identity or not empty:
+                    raise ValueError('数据库所属店铺与启动入口不一致')
+                conn.execute('PRAGMA application_id=1247104586')
         self.init_db()
 
     def get_conn(self):

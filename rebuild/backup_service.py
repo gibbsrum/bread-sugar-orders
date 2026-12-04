@@ -37,7 +37,7 @@ class BackupService:
             if not root.is_dir():
                 return []
             protected = (Path(self.state['last_bundle']).resolve(),) if self.state['last_bundle'] else ()
-            return retention_candidates(root, datetime.now(timezone.utc), protected)
+            return retention_candidates(root, datetime.now(timezone.utc), protected, self.db.shop)
 
     def create(self, reason='自动', clock=None):
         with self.lock:
@@ -52,7 +52,7 @@ class BackupService:
                     self.runtime_log.write('本地备份', summary=reason)
                 if self.state['retention_enabled']:
                     try:
-                        removed = prune_backups(folder.parent, stamp, (folder,))
+                        removed = prune_backups(folder.parent, stamp, (folder,), self.db.shop)
                         self.state['retention_error'] = ''
                         if self.runtime_log and removed:
                             self.runtime_log.write('备份清理', summary=f'清理 {removed} 份')

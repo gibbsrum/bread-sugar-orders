@@ -11,7 +11,7 @@ from .lan_handoff import HandoffConflict, HandoffStore
 from .snapshot import MAX_BYTES
 
 
-def create_server(address, store, credentials, tls):
+def create_server(address, store, credentials, tls, juanjuan=None):
     """Use a distinct secret for each device and an explicitly configured TLS context."""
     if not credentials or any(len(value) < 32 for value in credentials.values()):
         raise ValueError('每台设备需要独立的高强度访问密钥')
@@ -36,7 +36,12 @@ def create_server(address, store, credentials, tls):
             if token is None or not secrets.compare_digest(supplied, b'Bearer ' + token):
                 self.reply(401, {'error': '设备未获授权'})
                 return
-            if self.path not in ('/acquire', '/finish'):
+            target = store
+            route = self.path
+            if juanjuan is not None and route.startswith('/juanjuan/'):
+                target = juanjuan
+                route = route.removeprefix('/juanjuan')
+            if route not in ('/acquire', '/finish'):
                 self.reply(404, {'error': '接口不存在'})
                 return
             try:
@@ -47,13 +52,13 @@ def create_server(address, store, credentials, tls):
                 if not isinstance(payload, dict) or not isinstance(payload.get('ticket'), str):
                     raise ValueError('请求格式无效')
                 ticket = payload['ticket']
-                if self.path == '/acquire':
-                    response = store.acquire(device, ticket)
+                if route == '/acquire':
+                    response = target.acquire(device, ticket)
                 else:
                     base = payload['base_revision']
                     if type(base) is not int or base < 0:
                         raise ValueError('基础版本无效')
-                    response = {'revision': store.finish(device, ticket, base, payload.get('snapshot'))}
+                    response = {'revision': target.finish(device, ticket, base, payload.get('snapshot'))}
             except HandoffConflict as exc:
                 self.reply(409, {'error': str(exc)})
             except (ValueError, KeyError, TypeError, TimeoutError):
@@ -94,7 +99,13 @@ def main():
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(root / config['certificate'], root / config['private_key'])
     address = (config.get('bind', '127.0.0.1'), config['port'])
-    with create_server(address, store, config['devices'], tls) as server:
+    from .snapshot import TABLES
+    new_path = root / 'juanjuan' / 'handoff.sqlite3'
+    if new_path.resolve() == (root / config['database']).resolve():
+        raise ValueError('两家店的主机数据库路径重复')
+    new_path.parent.mkdir(exist_ok=True)
+    juanjuan = HandoffStore(new_path, {'format': 2, 'tables': {name: [] for name in TABLES}})
+    with create_server(address, store, config['devices'], tls, juanjuan) as server:
         logging.getLogger(__name__).info('LAN handoff listening on %s:%s', address[0], server.server_port)
         server.serve_forever()
 

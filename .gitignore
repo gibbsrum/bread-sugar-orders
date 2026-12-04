@@ -22,3 +22,5 @@ connection.json
 .env
 .env.*
 !.env.example
+
+/dual-shop-test*/

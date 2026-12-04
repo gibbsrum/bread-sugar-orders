@@ -65,7 +65,7 @@ class BackupUI:
                     else:
                         path=self.backup_service.state['last_bundle']
                         if not path:raise ValueError('尚无成功备份')
-                        verify_bundle(path)
+                        verify_bundle(path, self.db.shop)
                         result.put((True, Path(path) / '打开查看.html'))
                 except Exception as exc:result.put((False,str(exc)))
             threading.Thread(target=worker,daemon=True).start()
