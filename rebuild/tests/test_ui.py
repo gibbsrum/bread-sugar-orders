@@ -141,6 +141,22 @@ class UITests(unittest.TestCase):
         self.assertIn('本机持有录单权', app.lbl_sync_time.cget('text'))
         self.assertEqual(app.lbl_sync_time.cget('bg'), '#ECFDF3')
 
+    def test_lan_status_colors(self):
+        app = self.app
+        app.local_demo = False
+        app.sync_ui.lan = True
+        for busy, ready, error, bg in [
+            (True, False, '', '#EFF8FF'),
+            (False, False, '另一台电脑持有录单权 · 当前只读', '#FFF0D5'),
+            (False, False, '连接失败', '#FEE4E2'),
+            (False, True, '', '#ECFDF3'),
+        ]:
+            app.sync_ui.busy = busy
+            app.sync_gate.ready, app.sync_gate.error = ready, error
+            app.after_cancel(app._status_job)
+            app.poll_db_timestamp()
+            self.assertEqual(app.lbl_sync_time.cget('bg'), bg)
+
     def test_unknown_customer_does_not_create_order(self):
         self.scan('A1')
         self.scan('999')

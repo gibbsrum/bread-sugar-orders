@@ -4,6 +4,9 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 
+LAN_READ_ONLY = '另一台电脑持有录单权 · 当前只读'
+
+
 def show_centered_modal(dialog, parent, *, modal=True):
     parent.update_idletasks()
     dialog.update_idletasks()
@@ -72,7 +75,7 @@ class SyncUI:
             if success:
                 writable = not self.lan or result is True
                 self.app.sync_gate.ready = writable
-                self.app.sync_gate.error = '' if writable else '另一台电脑持有录单权 · 当前只读'
+                self.app.sync_gate.error = '' if writable else LAN_READ_ONLY
                 self.app.load_products()
                 self.app.load_buyers()
                 self.app.load_checkout_data()

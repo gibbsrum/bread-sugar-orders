@@ -21,6 +21,7 @@ from .backup_ui import BackupUI
 from .backup_service import BackupService
 from .import_xlsx import parse_paste
 
+from .sync_ui import LAN_READ_ONLY
 from .version import VERSION
 
 
@@ -132,7 +133,9 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         elif self.local_only:
             label, color, background = "本机录单 · 云同步已停用", "#405E57", "#EDF3EF"
         elif self.sync_ui.busy:
-            label, color, background = "正在同步 · 请等待", "#405E57", "#EDF3EF"
+            label, color, background = "正在同步 · 请等待", "#175CD3", "#EFF8FF"
+        elif self.sync_ui.lan and not self.sync_gate.ready and self.sync_gate.error == LAN_READ_ONLY:
+            label, color, background = LAN_READ_ONLY, "#934000", "#FFF0D5"
         elif not self.sync_gate.ready:
             label, color, background = "同步异常 · " + self.sync_gate.error, "#B42318", "#FEE4E2"
         elif self.sync_ui.lan:
