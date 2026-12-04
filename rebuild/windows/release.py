@@ -21,7 +21,7 @@ def main():
             raise ValueError('Invalid Windows executable')
     report = json.loads(args.report.read_text(encoding='utf-8-sig'))
     if report.get('ok') is not True:raise ValueError('安装包自检未通过')
-    files=sorted(p for p in folder.rglob('*') if p.is_file())
+    files=sorted(p for p in folder.rglob('*') if p.is_file() and p.name != 'files-sha256.json')
     manifest={p.relative_to(folder).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     (folder/'files-sha256.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
     out=ROOT/'releases';out.mkdir(exist_ok=True)
@@ -30,9 +30,6 @@ def main():
         z.write(ROOT / 'docs' / '局域网版升级.md', '局域网版升级.md')
         z.writestr('VERSION.txt', f'{VERSION}\n')
         z.writestr('BreadSugarRebuild/lan-production.mode', 'production\n')
-        for shop, argument in [('店铺一', ''), ('店铺二', ' --shop juanjuan')]:
-            z.writestr('BreadSugarRebuild/' + shop + '.cmd',
-                       '@echo off\r\nstart "" "%~dp0BreadSugarRebuild.exe"' + argument + '\r\n')
         for path in sorted(folder.rglob('*')):
             if path.is_file():
                 z.write(path, Path(folder.name) / path.relative_to(folder))
@@ -46,3 +43,4 @@ def main():
     print(archive)
 
 if __name__=='__main__':main()
+

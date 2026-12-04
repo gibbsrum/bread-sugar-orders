@@ -49,7 +49,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self._disabled_widgets = {}
         self.title(f"{self.db.shop_name} · 订单管理 v{VERSION}")
         if platform.system() == "Windows":
-            self.iconbitmap(default=str(Path(__file__).with_name("windows") / "bread.ico"))
+            self.iconbitmap(default=str(Path(__file__).with_name("windows") / ("maltese.ico" if shop == "juanjuan" else "bread.ico")))
         self.geometry("1240x840")
         self.minsize(1060, 740)
         

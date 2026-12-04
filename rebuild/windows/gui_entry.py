@@ -54,6 +54,11 @@ def launch():
         raise SystemExit(1)
 
 
+if Path(sys.executable).stem == '店铺二' and sys.argv[1:] != ['--self-test']:
+    if len(sys.argv) == 1:
+        sys.argv.extend(['--shop', 'juanjuan'])
+    elif '--self-test' not in sys.argv:
+        raise SystemExit('请直接双击店铺入口')
 if len(sys.argv) > 1 and sys.argv[1] == '--lan-server':
     del sys.argv[1]
     from rebuild.lan_server import main

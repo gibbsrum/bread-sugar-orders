@@ -41,6 +41,10 @@ def create_server(address, store, credentials, tls, juanjuan=None):
             if juanjuan is not None and route.startswith('/juanjuan/'):
                 target = juanjuan
                 route = route.removeprefix('/juanjuan')
+            if route == '/health':
+                from .version import VERSION
+                self.reply(200, {'version': VERSION, 'shop': 'bread' if target is store else 'juanjuan'})
+                return
             if route not in ('/acquire', '/finish'):
                 self.reply(404, {'error': '接口不存在'})
                 return
