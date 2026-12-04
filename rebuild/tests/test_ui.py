@@ -128,6 +128,19 @@ class UITests(unittest.TestCase):
         self.app.generate_stats_chart()
         self.app.show_daily_detail(__import__('datetime').date.today().isoformat())
 
+    def test_lan_owner_stays_green_after_local_change(self):
+        app = self.app
+        app.local_demo = False
+        app.sync_ui.lan = True
+        app.sync_gate.ready = True
+        app.db.add_order('001', 'A1')
+        state = app.db.sync_status()
+        self.assertGreater(state['local_revision'], state['uploaded_revision'])
+        app.after_cancel(app._status_job)
+        app.poll_db_timestamp()
+        self.assertIn('本机持有录单权', app.lbl_sync_time.cget('text'))
+        self.assertEqual(app.lbl_sync_time.cget('bg'), '#ECFDF3')
+
     def test_unknown_customer_does_not_create_order(self):
         self.scan('A1')
         self.scan('999')

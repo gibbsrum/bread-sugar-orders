@@ -135,6 +135,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
             label, color, background = "正在同步 · 请等待", "#405E57", "#EDF3EF"
         elif not self.sync_gate.ready:
             label, color, background = "同步异常 · " + self.sync_gate.error, "#B42318", "#FEE4E2"
+        elif self.sync_ui.lan:
+            label, color, background = "局域网接力 · 本机持有录单权", "#067647", "#ECFDF3"
         elif pending:
             label, color, background = "本地有待上传修改", "#9A6700", "#FFF4CC"
         else:
@@ -148,8 +150,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         cloud_time = display_time(state['cloud_version_time'], '暂无已确认时间')
         self.lbl_data_version.config(text=f'本机数据库版本时间：{version_time}')
         lan = self.sync_ui.lan
-        if lan and not self.sync_ui.busy:
-            label = '局域网接力 · 本机持有录单权' if self.sync_gate.ready else self.sync_gate.error
+        if lan and not self.sync_ui.busy and not self.sync_gate.ready:
+            label = self.sync_gate.error
         self.lbl_cloud_version.config(text='' if self.local_only or lan else f'云端数据库版本时间：{cloud_time}')
         sync_text = label if self.local_only or lan else f"{label} · 待上传变更 {pending}\n下载成功：{display_time(state['last_download'], '从未')} | 上传成功：{display_time(state['last_upload'], '从未')}"
         self.lbl_sync_time.config(text=sync_text,
