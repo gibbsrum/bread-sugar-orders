@@ -40,7 +40,8 @@ class SyncUI:
         self.progress.title(context+'同步中')
         self.progress.transient(self.app)
         self.progress.protocol('WM_DELETE_WINDOW', self.app.bell)
-        ttk.Label(self.progress, text='正在校验并同步数据，请勿关闭电脑…', padding=28).pack()
+        progress_text = ttk.Label(self.progress, text='正在寻找主机…' if self.lan else '正在校验并同步数据…', padding=28)
+        progress_text.pack()
         show_centered_modal(self.progress, self.app)
         result = queue.Queue()
         def worker():
@@ -59,6 +60,8 @@ class SyncUI:
                 result.put((False, str(exc)))
         threading.Thread(target=worker, daemon=True).start()
         def finished():
+            if self.lan:
+                progress_text.configure(text=self.connection.status)
             try:
                 success, result_value = result.get_nowait()
             except queue.Empty:

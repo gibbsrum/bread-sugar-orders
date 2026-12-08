@@ -1,4 +1,4 @@
-param([string]$PythonPath = '')
+﻿param([string]$PythonPath = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $Root
@@ -38,3 +38,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
 Write-Host "PASS: releases\BreadSugarRebuild-LAN-Production-v$Version-Windows-x64.zip"
 & $Python -m rebuild.windows.build_upgrader
 if ($LASTEXITCODE -ne 0) { throw 'Upgrade executable build failed.' }
+$ErrorActionPreference='Stop'
+$archive = Join-Path $Root "releases/BreadSugarRebuild-LAN-Production-v$Version-Windows-x64.zip"
+foreach ($file in @($archive, (Join-Path $Root 'releases/订单系统升级器.exe'))) {
+    $expected = ((Get-Content -Encoding UTF8 -LiteralPath ($file+'.sha256') -Raw).Trim() -split '\s+')[0]
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $expected) { throw 'Release checksum mismatch' }
+}
+& (Join-Path $PSScriptRoot 'clean_release.ps1')

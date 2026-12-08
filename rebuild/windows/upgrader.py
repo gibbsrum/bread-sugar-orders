@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import queue
+import threading
 import sqlite3
 import subprocess
 import sys
@@ -12,7 +14,7 @@ import time
 from contextlib import closing
 from zipfile import ZipFile
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 
 from rebuild.lan_client import LanConnection
 from rebuild.version import VERSION
@@ -20,6 +22,8 @@ from rebuild.version import VERSION
 
 def powershell(script, **variables):
     prefix = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    modules = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/Modules'
+    variables['PSModulePath'] = str(modules) + os.pathsep + os.environ.get('PSModulePath', '')
     result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', prefix + script],
                             env=os.environ | {k: str(v) for k, v in variables.items()},
                             capture_output=True, encoding='utf-8', errors='replace',
@@ -38,25 +42,51 @@ def read_row(path, sql):
         return conn.execute(sql).fetchone()
 
 
+class ActiveSession(ValueError):
+    pass
+
+
+def allow_lan(port):
+    # Permit only the configured service port from directly connected subnets.
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('局域网端口无效')
+    script = """
+    $ErrorActionPreference='Stop'
+    foreach($protocol in @('TCP','UDP')){
+        $name="BreadSugar-LAN-$protocol-PORTNUM"
+        if(!(Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue)){
+            New-NetFirewallRule -Name $name -DisplayName $name -Direction Inbound -Action Allow -Protocol $protocol -LocalPort PORTNUM -RemoteAddress LocalSubnet | Out-Null
+        }
+    }
+    """.replace('PORTNUM', str(port))
+    import base64
+    encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
+    powershell("$p=Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru "
+               "-ArgumentList @('-NoProfile','-EncodedCommand',$env:RULE_SCRIPT);"
+               "if($p.ExitCode){throw '未能配置局域网发现防火墙规则'}", RULE_SCRIPT=encoded)
+
+
 def check_idle(client, host=None):
     for db in (client / 'orders.db', client / 'juanjuan/orders.db'):
         if db.exists() and read_row(db, "SELECT 1 FROM sqlite_master WHERE name='lan_session'"):
             if read_row(db, 'SELECT 1 FROM lan_session WHERE base IS NOT NULL OR pending IS NOT NULL'):
-                raise ValueError('本机仍有录单权或待上传数据，请回到原客户端完成交接。')
+                raise ActiveSession('本机仍有录单权或待上传数据，请回到原客户端完成交接。')
     if host:
         main = host.parent / document(host)['database']
         for db in (main, host.parent / 'juanjuan/handoff.sqlite3'):
             if db == main or db.exists():
                 if read_row(db, 'SELECT 1 FROM head WHERE owner IS NOT NULL'):
-                    raise ValueError('仍有电脑持有录单权，请先从该电脑正常退出。')
+                    raise ActiveSession('仍有电脑持有录单权，请先从该电脑正常退出。')
 
 
-def extract(package, destination):
+def extract(package, destination, report=lambda text: None):
     with ZipFile(package) as archive:
         manifest = json.loads(archive.read('BreadSugarRebuild/files-sha256.json'))
         if archive.read('VERSION.txt').decode().strip() != VERSION:
             raise ValueError('升级包版本错误')
-        for name, digest in manifest.items():
+        for index, (name, digest) in enumerate(manifest.items(), 1):
+            if index == 1 or index % 25 == 0 or index == len(manifest):
+                report(f"解包并校验文件 {index}/{len(manifest)}")
             path = destination / name
             if not path.resolve().is_relative_to(destination.resolve()):
                 raise ValueError('无效的升级包目录')
@@ -70,7 +100,13 @@ def extract(package, destination):
 
 def verify(config):
     for shop in ('bread', 'juanjuan'):
-        if LanConnection(config, shop).call('/health', {}) != {'version': VERSION, 'shop': shop}:
+        connection = LanConnection(config, shop)
+        try:
+            result = connection.call('/health', {})
+        except OSError as exc:
+            name = '原店' if shop == 'bread' else '第二家店'
+            raise ConnectionError(f'{name}连接验证失败（{connection.host}:{connection.port}）：{exc}') from exc
+        if result != {'version': VERSION, 'shop': shop}:
             raise ValueError('主机版本或店铺入口校验失败')
 
 
@@ -90,6 +126,17 @@ Set-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Action (New-Sched
 """
 LINKS = """
 $w=New-Object -ComObject WScript.Shell
+$source=Join-Path $env:APP_DIR '_internal/rebuild/windows/maltese.ico'
+$hash=(Get-FileHash -LiteralPath $source).Hash.Substring(0,16)
+$icon=Join-Path $env:APP_DIR ("juanjuan-"+$hash+".ico")
+Copy-Item -LiteralPath $source -Destination $icon -Force
+Add-Type -Name Shell -Namespace IconFix -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern void SHChangeNotify(int e,uint f,string path,System.IntPtr p);'
+function Save-Link($shortcut,$exe){
+ if($exe -eq '店铺二.exe'){$shortcut.IconLocation=$icon+',0'}
+ else{$shortcut.IconLocation=$shortcut.TargetPath+',0'}
+ $shortcut.Save()
+ [IconFix.Shell]::SHChangeNotify(0x2000,5,$shortcut.FullName,[IntPtr]::Zero)
+}
 $d=[Environment]::GetFolderPath('DesktopDirectory')
 Get-ChildItem -LiteralPath $d -Filter *.lnk | ForEach-Object {
  $old=$w.CreateShortcut($_.FullName)
@@ -102,8 +149,7 @@ Get-ChildItem -LiteralPath $d -Filter *.lnk | ForEach-Object {
    $old.TargetPath=Join-Path $env:APP_DIR $new
    $old.Arguments=''
    $old.WorkingDirectory=$env:APP_DIR
-   $old.IconLocation=$old.TargetPath+',0'
-   $old.Save()
+   Save-Link $old $new
   }
  }
 }
@@ -113,8 +159,7 @@ foreach($pair in @(@('店铺一','BreadSugarRebuild.exe'),@('店铺二','店铺�
  $link.TargetPath=$target
  $link.Arguments=''
  $link.WorkingDirectory=$env:APP_DIR
- $link.IconLocation=$target+',0'
- $link.Save()
+ Save-Link $link $pair[1]
 }
 """
 
@@ -139,9 +184,40 @@ def secondary_config(install):
     return Path(selected)
 
 
-def upgrade(package, root, install, host, config):
+WAIT_STOP = """
+$deadline=(Get-Date).AddSeconds(30)
+while ((Get-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath).State -in @('Running','Queued')) {
+ if ((Get-Date) -ge $deadline) {throw '主机服务仍在退出，请稍后重新运行升级器。'}
+ Start-Sleep -Milliseconds 300
+}
+"""
+
+
+def move_directory(source, destination, timeout=20):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            source.rename(destination)
+            return
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f'Windows 未允许移动目录：{source}。\n'
+                    '请关闭正在使用该目录的订单程序、终端和文件窗口，'
+                    '将升级器复制到桌面后重试。若仍失败，请检查目录写入权限。'
+                ) from exc
+            time.sleep(0.25)
+
+
+def upgrade(package, root, install, host, config, report=lambda text: None, preserve_session=False):
+    report("检查录单权和订单窗口")
+    if getattr(sys, 'frozen', False) and Path(sys.executable).resolve().is_relative_to(install.resolve()):
+        raise ValueError('升级器位于待更新目录内。请先将升级器复制到桌面，再从桌面运行。')
     client = root / ('LanPrimaryClient' if host else 'LanSecondaryClient')
-    check_idle(client, host)
+    if not preserve_session:
+        check_idle(client, host)
     if powershell("Get-Process BreadSugarRebuild,店铺二 -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -Expand Id;exit 0"):
         raise ValueError('请先正常关闭本机订单窗口')
     backup_root = root / 'UpgradeBackups'
@@ -149,7 +225,7 @@ def upgrade(package, root, install, host, config):
     backup = Path(tempfile.mkdtemp(prefix=VERSION+'-', dir=backup_root))
     install.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='stage-', dir=install.parent))
-    extract(package, stage)
+    extract(package, stage, report)
     old_action = backup / 'task-action.json'
     if host:
         previous = json.loads(powershell(TASK + """
@@ -162,27 +238,37 @@ def upgrade(package, root, install, host, config):
         settings['certificate'] = 'certificate.pem'
         shutil.copy2(cert, stage / 'certificate.pem')
         (stage / 'secondary.json').write_text(json.dumps(settings), encoding='utf-8')
+        report('验证副机到主机的双店连接')
         verify(stage / 'secondary.json')
     previous_install = backup / 'previous-install'
     stopped = changed = installed = False
     try:
         if host:
+            report("停止旧主机服务")
             powershell(TASK + STOP)
             stopped = True
-        check_idle(client, host)
+            powershell(TASK + WAIT_STOP)
+        if not preserve_session:
+            check_idle(client, host)
+        def copy_file(source, target):
+            report(f'备份数据 · {Path(source).name}')
+            return shutil.copy2(source, target)
         if host:
-            shutil.copytree(host.parent, backup / 'LanProduction')
+            shutil.copytree(host.parent, backup / 'LanProduction', copy_function=copy_file)
         if client.exists():
-            shutil.copytree(client, backup / client.name)
+            shutil.copytree(client, backup / client.name, copy_function=copy_file)
+        report("安装新版程序")
         if install.exists():
-            install.rename(previous_install)
-        stage.rename(install)
+            move_directory(install, previous_install)
+        move_directory(stage, install)
         installed = True
         if host:
+            report("启动新版主机服务")
             powershell(TASK + SWITCH, APP_EXE=install/'BreadSugarRebuild.exe', HOST_CONFIG=host)
             changed = True
             powershell(TASK + START)
             for attempt in range(12):
+                report(f"验证两家店铺的连接 · 第 {attempt + 1}/12 次")
                 try:
                     verify(config)
                     break
@@ -191,25 +277,76 @@ def upgrade(package, root, install, host, config):
                         raise
                     time.sleep(1)
     except Exception:
+        report("升级未完成，正在恢复原配置")
         if changed:
             powershell(TASK + STOP)
+            powershell(TASK + WAIT_STOP)
         if installed:
-            install.rename(backup / 'failed-install')
+            move_directory(install, backup / 'failed-install')
         if previous_install.exists():
-            previous_install.rename(install)
+            move_directory(previous_install, install)
         if changed:
             powershell(TASK + RESTORE, OLD_ACTION=old_action)
         if stopped:
             powershell(TASK + START)
         raise
     try:
+        report("更新桌面快捷方式")
         powershell(LINKS, APP_DIR=install)
     except Exception as exc:
         raise RuntimeError(f'程序已升级，创建桌面快捷方式失败。请从 {install} 中打开店铺 EXE。') from exc
     return backup
 
 
+def run_with_progress(window, role, operation):
+    events = queue.Queue()
+    window.title(f'{role}升级 · v{VERSION}')
+    window.geometry('480x170')
+    window.protocol('WM_DELETE_WINDOW', window.bell)
+    panel = ttk.Frame(window, padding=20)
+    panel.pack(fill='both', expand=True)
+    status = ttk.Label(panel, text='准备升级', wraplength=435)
+    status.pack(anchor='w')
+    bar = ttk.Progressbar(panel, mode='indeterminate')
+    bar.pack(fill='x', pady=14)
+    elapsed = ttk.Label(panel)
+    elapsed.pack(anchor='w')
+    window.deiconify()
+    bar.start(60)
+    start = time.perf_counter()
+    outcome = []
+
+    def worker():
+        try:
+            value = operation(lambda text: events.put(('status', text)))
+            events.put(('done', value))
+        except Exception as exc:
+            events.put(('error', exc))
+
+    def poll():
+        while not events.empty():
+            kind, value = events.get_nowait()
+            if kind != 'status':
+                outcome.append(value)
+                bar.stop()
+                window.withdraw()
+                window.quit()
+                return
+            status.configure(text=value)
+        elapsed.configure(text=f'已用时 {int(time.perf_counter()-start)} 秒')
+        window.after(100, poll)
+
+    threading.Thread(target=worker, daemon=True).start()
+    window.after(0, poll)
+    window.mainloop()
+    if isinstance(outcome[0], Exception):
+        raise outcome[0]
+    return outcome[0]
+
+
 def main():
+    # Explorer or a terminal can pass the old install folder as our working directory.
+    os.chdir(tempfile.gettempdir())
     window = tk.Tk()
     window.withdraw()
     root = Path(os.environ['LOCALAPPDATA']) / 'BreadSugar'
@@ -231,12 +368,24 @@ def main():
         if not messagebox.askokcancel('订单系统升级器', f'检测为{role}，目标版本 v{VERSION}。\n请先退出两台电脑的订单程序。\n点击确定开始备份并升级。'):
             return
         config = primary if host else secondary_config(install)
+        client = root / ('LanPrimaryClient' if host else 'LanSecondaryClient')
+        preserve_session = False
+        try:
+            check_idle(client, host)
+        except ActiveSession as exc:
+            preserve_session = messagebox.askyesno('保留原录单会话升级',
+                f'{exc}\n如因旧地址失效而无法交接，请先关闭两台订单窗口。是否保留现有录单权及未上传数据升级？完成后须先打开原持权电脑。', default='no')
+            if not preserve_session:
+                return
+        if host:
+            allow_lan(document(host)['port'])
         root.mkdir(parents=True, exist_ok=True)
         import msvcrt
         with (root/'upgrade.lock').open('a+b') as lock:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            backup = upgrade(Path(sys._MEIPASS)/'payload.zip', root, install, host, config)
+            backup = run_with_progress(window, role, lambda report: upgrade(
+                Path(sys._MEIPASS)/'payload.zip', root, install, host, config, report, preserve_session))
         messagebox.showinfo('升级完成', f'{role} v{VERSION} 已就绪，桌面已建立两个店铺入口。\n备份目录：{backup}')
     except Exception as exc:
         messagebox.showerror('升级未完成', str(exc))

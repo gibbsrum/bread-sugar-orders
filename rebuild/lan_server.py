@@ -41,15 +41,19 @@ def create_server(address, store, credentials, tls, juanjuan=None):
             if juanjuan is not None and route.startswith('/juanjuan/'):
                 target = juanjuan
                 route = route.removeprefix('/juanjuan')
-            if route == '/health':
-                from .version import VERSION
-                self.reply(200, {'version': VERSION, 'shop': 'bread' if target is store else 'juanjuan'})
-                return
-            if route not in ('/acquire', '/finish'):
+            if route not in ('/health', '/acquire', '/finish'):
                 self.reply(404, {'error': '接口不存在'})
                 return
             try:
                 size = int(self.headers.get('Content-Length', '0'))
+                if route == '/health':
+                    if not 0 <= size <= 1024:
+                        raise ValueError('健康检查请求过大')
+                    if len(self.rfile.read(size)) != size:
+                        raise ValueError('健康检查请求不完整')
+                    from .version import VERSION
+                    self.reply(200, {'version': VERSION, 'shop': 'bread' if target is store else 'juanjuan'})
+                    return
                 if not 0 < size <= MAX_BYTES + 8192:
                     raise ValueError('请求大小无效')
                 payload = json.loads(self.rfile.read(size))
@@ -102,7 +106,7 @@ def main():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(root / config['certificate'], root / config['private_key'])
-    address = (config.get('bind', '127.0.0.1'), config['port'])
+    address = ('0.0.0.0', config['port'])
     from .snapshot import TABLES
     new_path = root / 'juanjuan' / 'handoff.sqlite3'
     if new_path.resolve() == (root / config['database']).resolve():
@@ -111,6 +115,8 @@ def main():
     juanjuan = HandoffStore(new_path, {'format': 2, 'tables': {name: [] for name in TABLES}})
     with create_server(address, store, config['devices'], tls, juanjuan) as server:
         logging.getLogger(__name__).info('LAN handoff listening on %s:%s', address[0], server.server_port)
+        from .discovery import announce
+        announce(server.server_port)
         server.serve_forever()
 
 

@@ -37,6 +37,23 @@ def main():
             health.assert_called_once_with(config)
             for cmd in [u.TASK+u.STOP,u.TASK+u.START]:
                 assert any(call.args[0]==cmd for call in shell.call_args_list)
+            assert any(call.args[0]==u.TASK+u.WAIT_STOP for call in shell.call_args_list)
+            real_rename = Path.rename
+            blocked = PermissionError('directory in use')
+            blocked.winerror = 32
+            def locked(path, target):
+                if path == install:
+                    raise blocked
+                return real_rename(path, target)
+            with patch.object(Path, 'rename', locked), patch.object(u.time, 'monotonic', side_effect=[0, 21]):
+                try: u.upgrade(package,root,install,host,config)
+                except RuntimeError as exc: assert '桌面' in str(exc)
+                else: raise AssertionError('missing lock timeout')
+            assert (install/'店铺二.exe').exists()
+            assert shell.call_args.args[0] == u.TASK+u.START
+            with patch.object(Path, 'rename', side_effect=[blocked, None]) as rename, patch.object(u.time,'sleep'):
+                u.move_directory(install, backup/'retry-test')
+                assert rename.call_count == 2
             (install/'previous.marker').touch()
             health.side_effect=ValueError('simulated health failure')
             with patch.object(u.time,'sleep'):
