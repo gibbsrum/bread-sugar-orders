@@ -1,5 +1,6 @@
 """Interactive, per-user upgrade of the LAN production clients and host task."""
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 from contextlib import closing
 from zipfile import ZipFile
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from rebuild.lan_client import LanConnection
 from rebuild.version import VERSION
@@ -211,7 +212,7 @@ def move_directory(source, destination, timeout=20):
             time.sleep(0.25)
 
 
-def upgrade(package, root, install, host, config, report=lambda text: None, preserve_session=False):
+def upgrade(package, root, install, host, config, report=lambda text: None, preserve_session=False, address_hint=None):
     report("检查录单权和订单窗口")
     if getattr(sys, 'frozen', False) and Path(sys.executable).resolve().is_relative_to(install.resolve()):
         raise ValueError('升级器位于待更新目录内。请先将升级器复制到桌面，再从桌面运行。')
@@ -239,6 +240,9 @@ def upgrade(package, root, install, host, config, report=lambda text: None, pres
         shutil.copy2(cert, stage / 'certificate.pem')
         (stage / 'secondary.json').write_text(json.dumps(settings), encoding='utf-8')
         report('验证副机到主机的双店连接')
+        if address_hint:
+            cache = LanConnection(stage/'secondary.json').cache
+            cache.write_text(str(ipaddress.IPv4Address(address_hint)), encoding='ascii')
         verify(stage / 'secondary.json')
     previous_install = backup / 'previous-install'
     stopped = changed = installed = False
@@ -330,6 +334,7 @@ def run_with_progress(window, role, operation):
                 outcome.append(value)
                 bar.stop()
                 window.withdraw()
+                panel.destroy()
                 window.quit()
                 return
             status.configure(text=value)
@@ -384,8 +389,19 @@ def main():
         with (root/'upgrade.lock').open('a+b') as lock:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            backup = run_with_progress(window, role, lambda report: upgrade(
-                Path(sys._MEIPASS)/'payload.zip', root, install, host, config, report, preserve_session))
+            hint = None
+            while True:
+                try:
+                    backup = run_with_progress(window, role, lambda report: upgrade(
+                        Path(sys._MEIPASS)/'payload.zip', root, install, host, config, report, preserve_session, hint))
+                    break
+                except ConnectionError as exc:
+                    if host:
+                        raise
+                    hint = simpledialog.askstring('副机连接主机', f'{exc}\n\n跨路由器时，广播可能无法到达主机。请输入主机当前 IPv4 地址以直接验证连接。', parent=window)
+                    if not hint:
+                        return
+                    hint = str(ipaddress.IPv4Address(hint.strip()))
         messagebox.showinfo('升级完成', f'{role} v{VERSION} 已就绪，桌面已建立两个店铺入口。\n备份目录：{backup}')
     except Exception as exc:
         messagebox.showerror('升级未完成', str(exc))
