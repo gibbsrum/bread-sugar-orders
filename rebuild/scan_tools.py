@@ -188,14 +188,17 @@ class ScanTools:
             order = self.db.add_order(buyer[0], product[0], price, reason)
             self.undo_stack.append(order)
             self.last_entry_pair = pair
+            single_discount = bool(deal and not deal['continuous'] and self.session_discount is None)
+            event_tag = 'confirmed' if confirmed else 'single_discount' if single_discount else None
+            title = '确认再录一件' if confirmed else '成功'
             self.log_sys(
-                [('成功  客户 ', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue'),
+                [(title + '  客户 ', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue'),
                  ('  ·  ', 'color_black'), (product[1], 'color_green'), (f'  ¥{price/100:.2f}', 'color_black')],
                 details=(
                     [('👤 客户：', 'color_black'), (f'[{buyer[0]}] {buyer[1]}', 'color_blue')],
-                    [('🏷️ 商品：', 'color_black'), (product[1], 'color_green')],
+                    [('单次折扣商品：' if single_discount else '🏷️ 商品：', 'color_black'), (product[1], 'color_green')],
                 ),
-                completed_product=product[0],
+                completed_product=product[0], event_tag=event_tag, single_discount=single_discount,
             )
             self.lbl_sys_msg.config(text='已录入')
             if deal and not deal['continuous']:
@@ -231,7 +234,7 @@ class ScanTools:
             self.last_entry_pair = None
             summary = f'已撤销：[{buyer_id}] {buyer_name} · {product_name}'
             self.lbl_sys_msg.config(text=summary)
-            self.log_sys(summary)
+            self.log_sys(summary, event_tag="undo")
             self.speak_text('已撤销最近录入')
         except ValueError as exc:
             self.lbl_sys_msg.config(text=str(exc)); self.speak_text('无法撤销')

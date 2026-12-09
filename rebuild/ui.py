@@ -1,4 +1,5 @@
 """保留旧5.4版交互的本地预览；Cloudflare接入前默认禁止正式运行。"""
+import random
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, font as tkfont
 import sqlite3, datetime, os, csv, re, webbrowser, tempfile, platform, subprocess, html
@@ -44,7 +45,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         self.pending_second = None
         self.last_entry_pair = None
         self.undo_stack = []
-        self.log_groups = []
+        self.entry_palette = []
+        self.last_entry_color = None
         from .sync_ui import SyncUI
         self.sync_ui = SyncUI(self, connection)
         self._disabled_widgets = {}
@@ -356,8 +358,8 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
         
         large_font = (self.font_family, 15, "bold") # 放大字号用于突出最新一条
         self.log_text.tag_configure("highlight", font=large_font)
-        for index, background in enumerate(('#EDEDFC', '#E8F4EF', '#FFF1DF')):
-            self.log_text.tag_configure(f'entry_group_{index}', background=background)
+        for tag, background in (('undo', '#FFCACA'), ('confirmed', '#DAC4FF'), ('single_discount', '#FFDA89')):
+            self.log_text.tag_configure(tag, background=background)
         self.log_text.tag_configure("color_red", foreground="#D9001B")   # 首次录入新买家：红色
         self.log_text.tag_configure("color_blue", foreground="#405E57")  # 老买家：蓝色
         self.log_text.tag_configure("color_green", foreground="#008A00") # 商品及成功订单：绿色
@@ -641,7 +643,7 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
     def create_order_record(self, buyer, product):
         return self.commit_entry(buyer, product)
 
-    def log_sys(self, content, *, details=(), pending_product=None, completed_product=None):
+    def log_sys(self, content, *, details=(), pending_product=None, completed_product=None, event_tag=None, single_discount=False):
         stamp = datetime.datetime.now(BEIJING).strftime('%H:%M:%S')
         log = self.log_text
         log.config(state=tk.NORMAL)
@@ -653,12 +655,17 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                     if pending:
                         log.delete(*pending)
                 log.tag_remove('pending_product', '1.0', tk.END)
-                if len(self.log_groups) == 3:
-                    group = self.log_groups.pop(0)
-                    log.tag_remove(group, '1.0', tk.END)
-                else:
-                    group = f'entry_group_{len(self.log_groups)}'
-                self.log_groups.append(group)
+                if event_tag is None:
+                    if not self.entry_palette:
+                        self.entry_palette = ['#D9EBFF', '#DCF4DC', '#F6EACF', '#D7F3F1',
+                                              '#E7E4F5', '#E3EDCB', '#DAE5ED', '#F4E4E8']
+                        random.shuffle(self.entry_palette)
+                        if self.entry_palette[-1] == self.last_entry_color:
+                            self.entry_palette.reverse()
+                    background = self.entry_palette.pop()
+                    self.last_entry_color = background
+                    event_tag = 'entry_' + background[1:]
+                    log.tag_configure(event_tag, background=background)
 
             if pending_product is not None:
                 self._logged_product = pending_product
@@ -673,8 +680,11 @@ class OMSApp(BusinessUI, BackupUI, ScanTools, ReceiptTools, tk.Tk):
                 for text, color in segments:
                     log.insert(f'{number}.end', ' '.join(text.splitlines()), (color, *tags))
             index = f'{len(lines)+1}.0'
-            if completed_product is not None:
-                log.tag_add(group, '1.0', index)
+            if event_tag:
+                log.tag_add(event_tag, '1.0', index)
+            if single_discount and event_tag == 'confirmed':
+                log.tag_remove('confirmed', '3.0', index)
+                log.tag_add('single_discount', '3.0', index)
             if pending_product is not None:
                 log.tag_add('pending_product', '1.0', index)
         finally:
