@@ -27,7 +27,6 @@ def main():
     out=ROOT/'releases';out.mkdir(exist_ok=True)
     archive = out / f'BreadSugarRebuild-LAN-Production-v{VERSION}-Windows-x64.zip'
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.write(ROOT / 'docs' / '局域网版升级.md', '局域网版升级.md')
         z.writestr('VERSION.txt', f'{VERSION}\n')
         z.writestr('BreadSugarRebuild/lan-production.mode', 'production\n')
         for path in sorted(folder.rglob('*')):
